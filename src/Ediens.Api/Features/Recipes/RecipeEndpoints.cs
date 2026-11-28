@@ -22,6 +22,7 @@ public static class RecipeEndpoints
             Guid householdId,
             int? maxPrepTimeMinutes,
             int? limit,
+            bool? expiringOnly,
             HttpContext context,
             EdiensDbContext db,
             CancellationToken ct) =>
@@ -122,8 +123,15 @@ public static class RecipeEndpoints
                 ));
             }
 
-            var orderedList = recommendations
-                .OrderByDescending(r => r.MatchScore)
+            var orderedQuery = expiringOnly == true
+                ? recommendations
+                    .Where(r => r.ExpiringIngredientsCount > 0)
+                    .OrderByDescending(r => r.ExpiringIngredientsCount)
+                    .ThenByDescending(r => r.MatchScore)
+                : recommendations
+                    .OrderByDescending(r => r.MatchScore);
+
+            var orderedList = orderedQuery
                 .Take(limitCount)
                 .ToList();
 
@@ -308,6 +316,619 @@ public static class RecipeEndpoints
         .WithName("CookRecipe")
         .WithSummary("Атомарне приготування страви (1-Click Cook: FEFO списання + MealLog)");
 
+        // 3. GET /api/v1/recipes
+        group.MapGet("", async (
+            Guid? householdId,
+            HttpContext context,
+            EdiensDbContext db,
+            CancellationToken ct) =>
+        {
+            var userId = UserContext.GetCurrentUserId(context);
+
+            if (householdId.HasValue &&
+                !await HouseholdAccessValidator.IsMemberAsync(db, householdId.Value, userId, ct))
+            {
+                return EdiensResults.Forbidden(
+                    context.Request.Path,
+                    $"The authenticated user is not a registered member of household '{householdId.Value}'.",
+                    householdId: householdId.Value);
+            }
+
+            var recipes = await db.Recipes
+                .Include(r => r.Ingredients)
+                .ThenInclude(i => i.Product)
+                .Where(r => r.HouseholdId == null || (householdId.HasValue && r.HouseholdId == householdId.Value))
+                .OrderByDescending(r => r.CreatedAt)
+                .ToListAsync(ct);
+
+            var result = recipes.Select(ToSummaryDto).ToList();
+            return Results.Ok(result);
+        })
+        .WithName("GetRecipes")
+        .WithSummary("Отримати список рецептів");
+
+        // 4. POST /api/v1/recipes
+        group.MapPost("", async (
+            CreateOrUpdateRecipeRequest request,
+            HttpContext context,
+            EdiensDbContext db,
+            CancellationToken ct) =>
+        {
+            var userId = UserContext.GetCurrentUserId(context);
+
+            var validationErrors = ValidateRecipeRequest(request);
+            if (validationErrors.Count > 0)
+            {
+                return EdiensResults.ValidationProblem(context.Request.Path, errors: validationErrors);
+            }
+
+            if (request.HouseholdId.HasValue &&
+                !await HouseholdAccessValidator.IsMemberAsync(db, request.HouseholdId.Value, userId, ct))
+            {
+                return EdiensResults.Forbidden(
+                    context.Request.Path,
+                    $"The authenticated user is not a registered member of household '{request.HouseholdId.Value}'.",
+                    householdId: request.HouseholdId.Value);
+            }
+
+            var now = DateTime.UtcNow;
+            var recipe = new Recipe
+            {
+                Id = Guid.NewGuid(),
+                HouseholdId = request.HouseholdId,
+                Title = request.Title.Trim(),
+                Description = request.Description?.Trim() ?? string.Empty,
+                Instructions = request.Instructions?.Trim() ?? string.Empty,
+                PrepTimeMinutes = request.PrepTimeMinutes,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+
+            var (ingredients, computedCalories, computedProtein, computedFat, computedCarbs) =
+                await BuildIngredientsAndMacrosAsync(db, recipe.Id, request.Ingredients, ct);
+
+            foreach (var ing in ingredients)
+            {
+                recipe.Ingredients.Add(ing);
+            }
+
+            recipe.TotalCalories = request.Calories ?? computedCalories;
+            recipe.TotalProtein = request.Protein ?? computedProtein;
+            recipe.TotalFat = request.Fat ?? computedFat;
+            recipe.TotalCarbs = request.Carbs ?? computedCarbs;
+
+            db.Recipes.Add(recipe);
+            await db.SaveChangesAsync(ct);
+
+            return Results.Created($"/api/v1/recipes/{recipe.Id}", ToSummaryDto(recipe));
+        })
+        .WithName("CreateRecipe")
+        .WithSummary("Створити новий рецепт");
+
+        // 5. PUT /api/v1/recipes/{id}
+        group.MapPut("/{id:guid}", async (
+            Guid id,
+            CreateOrUpdateRecipeRequest request,
+            HttpContext context,
+            EdiensDbContext db,
+            CancellationToken ct) =>
+        {
+            var userId = UserContext.GetCurrentUserId(context);
+
+            var validationErrors = ValidateRecipeRequest(request);
+            if (validationErrors.Count > 0)
+            {
+                return EdiensResults.ValidationProblem(context.Request.Path, errors: validationErrors);
+            }
+
+            var recipe = await db.Recipes
+                .Include(r => r.Ingredients)
+                .ThenInclude(i => i.Product)
+                .FirstOrDefaultAsync(r => r.Id == id, ct);
+
+            if (recipe == null)
+            {
+                return EdiensResults.NotFound(
+                    context.Request.Path,
+                    $"Recipe '{id}' could not be found.",
+                    resourceType: "Recipe",
+                    resourceId: id.ToString());
+            }
+
+            if (recipe.HouseholdId.HasValue &&
+                !await HouseholdAccessValidator.IsMemberAsync(db, recipe.HouseholdId.Value, userId, ct))
+            {
+                return EdiensResults.Forbidden(
+                    context.Request.Path,
+                    $"The authenticated user is not a registered member of household '{recipe.HouseholdId.Value}'.",
+                    householdId: recipe.HouseholdId.Value);
+            }
+
+            if (request.HouseholdId.HasValue &&
+                !await HouseholdAccessValidator.IsMemberAsync(db, request.HouseholdId.Value, userId, ct))
+            {
+                return EdiensResults.Forbidden(
+                    context.Request.Path,
+                    $"The authenticated user is not a registered member of household '{request.HouseholdId.Value}'.",
+                    householdId: request.HouseholdId.Value);
+            }
+
+            db.RecipeIngredients.RemoveRange(recipe.Ingredients);
+            recipe.Ingredients.Clear();
+
+            var (ingredients, computedCalories, computedProtein, computedFat, computedCarbs) =
+                await BuildIngredientsAndMacrosAsync(db, recipe.Id, request.Ingredients, ct);
+
+            foreach (var ing in ingredients)
+            {
+                recipe.Ingredients.Add(ing);
+                db.RecipeIngredients.Add(ing);
+            }
+
+            recipe.Title = request.Title.Trim();
+            recipe.Description = request.Description?.Trim() ?? string.Empty;
+            recipe.Instructions = request.Instructions?.Trim() ?? string.Empty;
+            recipe.PrepTimeMinutes = request.PrepTimeMinutes;
+            recipe.TotalCalories = request.Calories ?? computedCalories;
+            recipe.TotalProtein = request.Protein ?? computedProtein;
+            recipe.TotalFat = request.Fat ?? computedFat;
+            recipe.TotalCarbs = request.Carbs ?? computedCarbs;
+            recipe.UpdatedAt = DateTime.UtcNow;
+
+            await db.SaveChangesAsync(ct);
+
+            return Results.Ok(ToSummaryDto(recipe));
+        })
+        .WithName("UpdateRecipe")
+        .WithSummary("Оновити рецепт");
+
+        // 6. DELETE /api/v1/recipes/{id}
+        group.MapDelete("/{id:guid}", async (
+            Guid id,
+            Guid? householdId,
+            HttpContext context,
+            EdiensDbContext db,
+            CancellationToken ct) =>
+        {
+            var userId = UserContext.GetCurrentUserId(context);
+
+            var recipe = await db.Recipes.FirstOrDefaultAsync(r => r.Id == id, ct);
+            if (recipe == null)
+            {
+                return EdiensResults.NotFound(
+                    context.Request.Path,
+                    $"Recipe '{id}' could not be found.",
+                    resourceType: "Recipe",
+                    resourceId: id.ToString());
+            }
+
+            if (recipe.HouseholdId.HasValue &&
+                !await HouseholdAccessValidator.IsMemberAsync(db, recipe.HouseholdId.Value, userId, ct))
+            {
+                return EdiensResults.Forbidden(
+                    context.Request.Path,
+                    $"The authenticated user is not a registered member of household '{recipe.HouseholdId.Value}'.",
+                    householdId: recipe.HouseholdId.Value);
+            }
+
+            if (householdId.HasValue &&
+                !await HouseholdAccessValidator.IsMemberAsync(db, householdId.Value, userId, ct))
+            {
+                return EdiensResults.Forbidden(
+                    context.Request.Path,
+                    $"The authenticated user is not a registered member of household '{householdId.Value}'.",
+                    householdId: householdId.Value);
+            }
+
+            db.Recipes.Remove(recipe);
+            await db.SaveChangesAsync(ct);
+
+            return Results.NoContent();
+        })
+        .WithName("DeleteRecipe")
+        .WithSummary("Видалити рецепт");
+
+        // 7. Planned Recipes group: /api/v1/households/{id}/planned-recipes
+        var plannedGroup = endpoints.MapGroup("/api/v1/households/{id:guid}/planned-recipes")
+            .WithTags("PlannedRecipes");
+
+        plannedGroup.MapGet("", async (
+            Guid id,
+            HttpContext context,
+            EdiensDbContext db,
+            CancellationToken ct) =>
+        {
+            var userId = UserContext.GetCurrentUserId(context);
+
+            if (!await HouseholdAccessValidator.IsMemberAsync(db, id, userId, ct))
+            {
+                return EdiensResults.Forbidden(
+                    context.Request.Path,
+                    $"The authenticated user is not a registered member of household '{id}'.",
+                    householdId: id);
+            }
+
+            var planned = await db.PlannedRecipes
+                .Include(p => p.Recipe)
+                .ThenInclude(r => r.Ingredients)
+                .ThenInclude(i => i.Product)
+                .Where(p => p.HouseholdId == id)
+                .OrderBy(p => p.PlannedDate ?? DateTime.MaxValue)
+                .ThenByDescending(p => p.CreatedAt)
+                .ToListAsync(ct);
+
+            var inventoryItems = await db.InventoryItems
+                .Include(i => i.Product)
+                .Where(i => i.HouseholdId == id && i.Quantity > 0)
+                .ToListAsync(ct);
+
+            var result = planned.Select(p => ToPlannedRecipeDto(p, inventoryItems)).ToList();
+            return Results.Ok(result);
+        })
+        .WithName("GetPlannedRecipes")
+        .WithSummary("Отримати заплановані рецепти домогосподарства");
+
+        plannedGroup.MapPost("", async (
+            Guid id,
+            CreatePlannedRecipeRequest request,
+            HttpContext context,
+            EdiensDbContext db,
+            CancellationToken ct) =>
+        {
+            var userId = UserContext.GetCurrentUserId(context);
+
+            if (!await HouseholdAccessValidator.IsMemberAsync(db, id, userId, ct))
+            {
+                return EdiensResults.Forbidden(
+                    context.Request.Path,
+                    $"The authenticated user is not a registered member of household '{id}'.",
+                    householdId: id);
+            }
+
+            var recipe = await db.Recipes
+                .Include(r => r.Ingredients)
+                .ThenInclude(i => i.Product)
+                .FirstOrDefaultAsync(r => r.Id == request.RecipeId, ct);
+
+            if (recipe == null)
+            {
+                return EdiensResults.NotFound(
+                    context.Request.Path,
+                    $"Recipe '{request.RecipeId}' could not be found.",
+                    resourceType: "Recipe",
+                    resourceId: request.RecipeId.ToString());
+            }
+
+            var inventoryItems = await db.InventoryItems
+                .Include(i => i.Product)
+                .Where(i => i.HouseholdId == id && i.Quantity > 0)
+                .ToListAsync(ct);
+
+            var existing = await db.PlannedRecipes
+                .Include(p => p.Recipe)
+                .ThenInclude(r => r.Ingredients)
+                .ThenInclude(i => i.Product)
+                .FirstOrDefaultAsync(p => p.HouseholdId == id && p.RecipeId == request.RecipeId, ct);
+
+            var servingsToAdd = Math.Max(1, request.Servings);
+            var now = DateTime.UtcNow;
+
+            if (existing != null)
+            {
+                existing.Servings += servingsToAdd;
+                if (request.PlannedDate.HasValue)
+                {
+                    existing.PlannedDate = request.PlannedDate.Value.ToUniversalTime();
+                }
+                if (request.Notes != null)
+                {
+                    existing.Notes = request.Notes.Trim();
+                }
+                existing.UpdatedAt = now;
+
+                await db.SaveChangesAsync(ct);
+                return Results.Ok(ToPlannedRecipeDto(existing, inventoryItems));
+            }
+
+            var planned = new PlannedRecipe
+            {
+                Id = Guid.NewGuid(),
+                HouseholdId = id,
+                RecipeId = request.RecipeId,
+                Recipe = recipe,
+                Servings = servingsToAdd,
+                PlannedDate = request.PlannedDate?.ToUniversalTime(),
+                Notes = request.Notes?.Trim(),
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+
+            db.PlannedRecipes.Add(planned);
+            await db.SaveChangesAsync(ct);
+
+            return Results.Created(
+                $"/api/v1/households/{id}/planned-recipes/{planned.Id}",
+                ToPlannedRecipeDto(planned, inventoryItems));
+        })
+        .WithName("AddPlannedRecipe")
+        .WithSummary("Додати рецепт до плану харчування");
+
+        plannedGroup.MapPatch("/{plannedId:guid}", async (
+            Guid id,
+            Guid plannedId,
+            UpdatePlannedRecipeRequest request,
+            HttpContext context,
+            EdiensDbContext db,
+            CancellationToken ct) =>
+        {
+            var userId = UserContext.GetCurrentUserId(context);
+
+            if (!await HouseholdAccessValidator.IsMemberAsync(db, id, userId, ct))
+            {
+                return EdiensResults.Forbidden(
+                    context.Request.Path,
+                    $"The authenticated user is not a registered member of household '{id}'.",
+                    householdId: id);
+            }
+
+            var planned = await db.PlannedRecipes
+                .Include(p => p.Recipe)
+                .ThenInclude(r => r.Ingredients)
+                .ThenInclude(i => i.Product)
+                .FirstOrDefaultAsync(p => p.Id == plannedId && p.HouseholdId == id, ct);
+
+            if (planned == null)
+            {
+                return EdiensResults.NotFound(
+                    context.Request.Path,
+                    $"Planned recipe '{plannedId}' could not be found.",
+                    resourceType: "PlannedRecipe",
+                    resourceId: plannedId.ToString());
+            }
+
+            if (request.Servings.HasValue && request.Servings.Value > 0)
+            {
+                planned.Servings = request.Servings.Value;
+            }
+            if (request.PlannedDate.HasValue)
+            {
+                planned.PlannedDate = request.PlannedDate.Value.ToUniversalTime();
+            }
+            if (request.Notes != null)
+            {
+                planned.Notes = request.Notes.Trim();
+            }
+            planned.UpdatedAt = DateTime.UtcNow;
+
+            await db.SaveChangesAsync(ct);
+
+            var inventoryItems = await db.InventoryItems
+                .Include(i => i.Product)
+                .Where(i => i.HouseholdId == id && i.Quantity > 0)
+                .ToListAsync(ct);
+
+            return Results.Ok(ToPlannedRecipeDto(planned, inventoryItems));
+        })
+        .WithName("UpdatePlannedRecipe")
+        .WithSummary("Оновити запланований рецепт");
+
+        plannedGroup.MapDelete("/{plannedId:guid}", async (
+            Guid id,
+            Guid plannedId,
+            HttpContext context,
+            EdiensDbContext db,
+            CancellationToken ct) =>
+        {
+            var userId = UserContext.GetCurrentUserId(context);
+
+            if (!await HouseholdAccessValidator.IsMemberAsync(db, id, userId, ct))
+            {
+                return EdiensResults.Forbidden(
+                    context.Request.Path,
+                    $"The authenticated user is not a registered member of household '{id}'.",
+                    householdId: id);
+            }
+
+            var planned = await db.PlannedRecipes
+                .FirstOrDefaultAsync(p => p.Id == plannedId && p.HouseholdId == id, ct);
+
+            if (planned == null)
+            {
+                return EdiensResults.NotFound(
+                    context.Request.Path,
+                    $"Planned recipe '{plannedId}' could not be found.",
+                    resourceType: "PlannedRecipe",
+                    resourceId: plannedId.ToString());
+            }
+
+            db.PlannedRecipes.Remove(planned);
+            await db.SaveChangesAsync(ct);
+
+            return Results.NoContent();
+        })
+        .WithName("DeletePlannedRecipe")
+        .WithSummary("Видалити запланований рецепт");
+
         return endpoints;
+    }
+
+    private static Dictionary<string, string[]> ValidateRecipeRequest(CreateOrUpdateRecipeRequest request)
+    {
+        var errors = new Dictionary<string, string[]>();
+        if (string.IsNullOrWhiteSpace(request.Title))
+        {
+            errors["title"] = new[] { "Title is required and cannot be empty." };
+        }
+        if (request.PrepTimeMinutes <= 0)
+        {
+            errors["prepTimeMinutes"] = new[] { "PrepTimeMinutes must be greater than 0." };
+        }
+        return errors;
+    }
+
+    private static async Task<(List<RecipeIngredient> Ingredients, decimal Calories, decimal Protein, decimal Fat, decimal Carbs)>
+        BuildIngredientsAndMacrosAsync(
+            EdiensDbContext db,
+            Guid recipeId,
+            List<RecipeIngredientRequest>? ingredientRequests,
+            CancellationToken ct)
+    {
+        var result = new List<RecipeIngredient>();
+        decimal totalCalories = 0m;
+        decimal totalProtein = 0m;
+        decimal totalFat = 0m;
+        decimal totalCarbs = 0m;
+
+        if (ingredientRequests == null || ingredientRequests.Count == 0)
+        {
+            return (result, 0m, 0m, 0m, 0m);
+        }
+
+        var newlyCreatedByName = new Dictionary<string, Product>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var ingReq in ingredientRequests)
+        {
+            if (ingReq.Quantity <= 0)
+            {
+                continue;
+            }
+
+            Product? product = null;
+            if (ingReq.ProductId.HasValue && ingReq.ProductId.Value != Guid.Empty)
+            {
+                product = await db.Products.FindAsync(new object[] { ingReq.ProductId.Value }, ct);
+            }
+
+            var trimmedName = ingReq.ProductName?.Trim() ?? string.Empty;
+            if (product == null && !string.IsNullOrEmpty(trimmedName))
+            {
+                if (!newlyCreatedByName.TryGetValue(trimmedName, out product))
+                {
+                    product = await db.Products.FirstOrDefaultAsync(
+                        p => p.Name.ToLower() == trimmedName.ToLower(), ct);
+
+                    if (product == null)
+                    {
+                        var now = DateTime.UtcNow;
+                        product = new Product
+                        {
+                            Id = Guid.NewGuid(),
+                            Name = trimmedName,
+                            CaloriesPer100g = 100m,
+                            ProteinPer100g = 5m,
+                            FatPer100g = 3m,
+                            CarbsPer100g = 15m,
+                            CreatedAt = now,
+                            UpdatedAt = now
+                        };
+                        db.Products.Add(product);
+                        newlyCreatedByName[trimmedName] = product;
+                    }
+                }
+            }
+
+            if (product == null)
+            {
+                continue;
+            }
+
+            var unit = string.IsNullOrWhiteSpace(ingReq.Unit) ? "g" : ingReq.Unit.Trim();
+            result.Add(new RecipeIngredient
+            {
+                Id = Guid.NewGuid(),
+                RecipeId = recipeId,
+                ProductId = product.Id,
+                Product = product,
+                Quantity = ingReq.Quantity,
+                Unit = unit
+            });
+
+            decimal ratio = unit.Equals("pcs", StringComparison.OrdinalIgnoreCase)
+                ? ingReq.Quantity
+                : ingReq.Quantity / 100.0m;
+
+            totalCalories += product.CaloriesPer100g * ratio;
+            totalProtein += product.ProteinPer100g * ratio;
+            totalFat += product.FatPer100g * ratio;
+            totalCarbs += product.CarbsPer100g * ratio;
+        }
+
+        return (
+            result,
+            Math.Round(totalCalories, 1),
+            Math.Round(totalProtein, 1),
+            Math.Round(totalFat, 1),
+            Math.Round(totalCarbs, 1));
+    }
+
+    private static RecipeSummaryDto ToSummaryDto(Recipe recipe)
+    {
+        var ingredients = recipe.Ingredients
+            .Select(i => new RecipeIngredientDto(
+                ProductId: i.ProductId,
+                ProductName: i.Product?.Name ?? "Інгредієнт",
+                Quantity: i.Quantity,
+                Unit: i.Unit,
+                IsAvailable: false,
+                AvailableQuantity: 0m))
+            .ToList();
+
+        return new RecipeSummaryDto(
+            Id: recipe.Id,
+            HouseholdId: recipe.HouseholdId,
+            Title: recipe.Title,
+            Description: recipe.Description,
+            Instructions: recipe.Instructions,
+            PrepTimeMinutes: recipe.PrepTimeMinutes,
+            Calories: recipe.TotalCalories,
+            Protein: recipe.TotalProtein,
+            Fat: recipe.TotalFat,
+            Carbs: recipe.TotalCarbs,
+            Ingredients: ingredients,
+            CreatedAt: recipe.CreatedAt,
+            UpdatedAt: recipe.UpdatedAt);
+    }
+
+    private static PlannedRecipeDto ToPlannedRecipeDto(PlannedRecipe planned, List<InventoryItem> inventoryItems)
+    {
+        var ingredients = planned.Recipe.Ingredients
+            .Select(i =>
+            {
+                var matchingBatches = inventoryItems
+                    .Where(inv => inv.ProductId == i.ProductId ||
+                                  (inv.Product != null && i.Product != null &&
+                                   string.Equals(inv.Product.Name, i.Product.Name, StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+
+                var availableQty = matchingBatches.Sum(b => b.Quantity);
+                var requiredQty = i.Quantity * planned.Servings;
+
+                return new RecipeIngredientDto(
+                    ProductId: i.ProductId,
+                    ProductName: i.Product?.Name ?? "Інгредієнт",
+                    Quantity: requiredQty,
+                    Unit: i.Unit,
+                    IsAvailable: availableQty >= requiredQty,
+                    AvailableQuantity: availableQty);
+            })
+            .ToList();
+
+        return new PlannedRecipeDto(
+            Id: planned.Id,
+            HouseholdId: planned.HouseholdId,
+            RecipeId: planned.RecipeId,
+            RecipeTitle: planned.Recipe.Title,
+            Description: planned.Recipe.Description,
+            PrepTimeMinutes: planned.Recipe.PrepTimeMinutes,
+            Calories: Math.Round(planned.Recipe.TotalCalories * planned.Servings, 1),
+            Protein: Math.Round(planned.Recipe.TotalProtein * planned.Servings, 1),
+            Fat: Math.Round(planned.Recipe.TotalFat * planned.Servings, 1),
+            Carbs: Math.Round(planned.Recipe.TotalCarbs * planned.Servings, 1),
+            Servings: planned.Servings,
+            PlannedDate: planned.PlannedDate,
+            Notes: planned.Notes,
+            Ingredients: ingredients,
+            CreatedAt: planned.CreatedAt,
+            UpdatedAt: planned.UpdatedAt);
     }
 }

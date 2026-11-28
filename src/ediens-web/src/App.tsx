@@ -8,6 +8,7 @@ import {
   ConflictResolutionModal,
 } from './components/ui';
 import {
+  Home,
   Refrigerator,
   Activity,
   Sparkles,
@@ -27,21 +28,22 @@ import {
 import { HouseholdSelector } from './features/household/HouseholdSelector';
 import { HouseholdModal } from './features/household/HouseholdModal';
 // Page Views
+import { HomePage } from './pages/HomePage';
 import { InventoryPage } from './pages/InventoryPage';
 import { MacroTrackerPage } from './pages/MacroTrackerPage';
 import { RecipesPage } from './pages/RecipesPage';
 import { ShoppingListPage } from './pages/ShoppingListPage';
 
-type TabView = 'inventory' | 'macros' | 'recipes' | 'shopping' | 'testbench';
+type TabView = 'home' | 'inventory' | 'macros' | 'recipes' | 'shopping' | 'testbench';
 
 export function App() {
   // Navigation / Router State
   const [activeTab, setActiveTab] = useState<TabView>(() => {
     const hash = window.location.hash.replace('#', '') as TabView;
-    if (['inventory', 'macros', 'recipes', 'shopping', 'testbench'].includes(hash)) {
+    if (['home', 'inventory', 'macros', 'recipes', 'shopping', 'testbench'].includes(hash)) {
       return hash;
     }
-    return 'inventory';
+    return 'home';
   });
 
   // Global Toasts
@@ -117,7 +119,7 @@ export function App() {
   useEffect(() => {
     const handleHashChange = () => {
       const hash = window.location.hash.replace('#', '') as TabView;
-      if (['inventory', 'macros', 'recipes', 'shopping', 'testbench'].includes(hash)) {
+      if (['home', 'inventory', 'macros', 'recipes', 'shopping', 'testbench'].includes(hash)) {
         setActiveTab(hash);
       }
     };
@@ -227,7 +229,7 @@ export function App() {
           {/* Logo & Household Context */}
           <div className="flex items-center gap-3">
             <button
-              onClick={() => switchTab('inventory')}
+              onClick={() => switchTab('home')}
               className="flex items-center gap-2.5 focus:outline-none"
             >
               <div className="h-9 w-9 rounded-xl bg-zinc-100 text-zinc-950 flex items-center justify-center font-bold font-mono text-base shadow-sm">
@@ -258,6 +260,18 @@ export function App() {
 
           {/* Central Navigation Tabs */}
           <nav className="flex items-center gap-1 overflow-x-auto py-1">
+            <button
+              onClick={() => switchTab('home')}
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
+                activeTab === 'home'
+                  ? 'bg-zinc-800 text-white border border-zinc-700 shadow-sm'
+                  : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
+              }`}
+            >
+              <Home className="h-3.5 w-3.5 text-emerald-400" />
+              <span>Головна</span>
+            </button>
+
             <button
               onClick={() => switchTab('inventory')}
               className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
@@ -345,6 +359,16 @@ export function App() {
 
       {/* Main Feature View Container */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
+        {activeTab === 'home' && (
+          <HomePage
+            key={activeHouseholdId}
+            onShowToast={(title, description, variant) =>
+              addToast({ title, description, variant })
+            }
+            onNavigateToShoppingList={() => switchTab('shopping')}
+          />
+        )}
+
         {activeTab === 'inventory' && (
           <InventoryPage
             key={activeHouseholdId}

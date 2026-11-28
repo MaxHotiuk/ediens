@@ -1,9 +1,21 @@
 import { useState, useEffect, useCallback } from 'react';
 import { Recipe, InsufficientInventoryExtensions } from '../../types/api';
-import { ediensApi, DEFAULT_HOUSEHOLD_ID, EdiensApiError, generateUuid } from '../../api/client';
+import {
+  ediensApi,
+  getActiveHouseholdId,
+  EdiensApiError,
+  generateUuid,
+} from '../../api/client';
+import {
+  addPlannedRecipe,
+  deleteRecipe,
+  RecipeWithMeta,
+} from '../../api/recipesAndPlanning';
 import { RecipeCard } from './RecipeCard';
 import { MissingIngredientsModal } from './MissingIngredientsModal';
-import { Sparkles, ShieldCheck, Zap, RefreshCw } from 'lucide-react';
+import { RecipeFormModal } from './RecipeFormModal';
+import { Button } from '../../components/ui/Button';
+import { Sparkles, ShieldCheck, Zap, RefreshCw, Plus } from 'lucide-react';
 
 export interface RecipeRecommendationViewProps {
   onShowToast: (title: string, desc: string, variant?: 'info' | 'success' | 'warning' | 'error') => void;
@@ -24,10 +36,15 @@ export function RecipeRecommendationView({
     missingIngredients: InsufficientInventoryExtensions['missingIngredients'];
   } | null>(null);
 
+  // Create/Edit Recipe Modal State
+  const [isFormModalOpen, setIsFormModalOpen] = useState(false);
+  const [editingRecipe, setEditingRecipe] = useState<RecipeWithMeta | null>(null);
+
   const loadRecipes = useCallback(async () => {
     setIsLoading(true);
     try {
-      const data = await ediensApi.recipes.getRecommendations({ householdId: DEFAULT_HOUSEHOLD_ID });
+      const hid = getActiveHouseholdId();
+      const data = await ediensApi.recipes.getRecommendations({ householdId: hid });
       setRecipes(data);
     } catch (err: unknown) {
       const msg = err instanceof EdiensApiError ? (err.problem?.detail || err.message) : 'Не вдалося завантажити рекомендації рецептів';
@@ -43,8 +60,9 @@ export function RecipeRecommendationView({
 
   const handleCook = async (recipe: Recipe, servings: number = 1, mealType: string = 'Dinner') => {
     try {
+      const hid = getActiveHouseholdId();
       const result = await ediensApi.recipes.cookRecipe(recipe.id, {
-        householdId: DEFAULT_HOUSEHOLD_ID,
+        householdId: hid,
         servings,
         mealType,
       });
@@ -69,7 +87,7 @@ export function RecipeRecommendationView({
       // Refresh recipes recommendations, inventory stock, and macro progress
       await Promise.allSettled([
         loadRecipes(),
-        ediensApi.inventory.getItems({ householdId: DEFAULT_HOUSEHOLD_ID }),
+        ediensApi.inventory.getItems({ householdId: getActiveHouseholdId() }),
         ediensApi.nutrition.getProgress(),
       ]);
 
@@ -105,7 +123,7 @@ export function RecipeRecommendationView({
         clientUpdatedAt: new Date().toISOString(),
       }));
 
-      await ediensApi.shoppingList.sync(DEFAULT_HOUSEHOLD_ID, {
+      await ediensApi.shoppingList.sync(getActiveHouseholdId(), {
         clientChanges,
       });
 
@@ -117,6 +135,39 @@ export function RecipeRecommendationView({
     } catch (err: unknown) {
       const msg = err instanceof EdiensApiError ? (err.problem?.detail || err.message) : 'Помилка додавання до списку покупок';
       onShowToast('Помилка', msg, 'error');
+    }
+  };
+
+  const handleAddToPlan = async (recipe: Recipe, servings: number) => {
+    try {
+      await addPlannedRecipe(recipe.id, servings, getActiveHouseholdId());
+      onShowToast(
+        'Додано в план',
+        `Страву «${recipe.title}» (${servings} порц.) додано до запланованих рецептів.`,
+        'success'
+      );
+      window.dispatchEvent(new CustomEvent('ediens:refresh-data'));
+    } catch (err: unknown) {
+      const msg =
+        err instanceof EdiensApiError
+          ? err.problem?.detail || err.message
+          : 'Не вдалося додати рецепт у план';
+      onShowToast('Помилка', msg, 'error');
+    }
+  };
+
+  const handleDeleteRecipe = async (recipe: Recipe) => {
+    try {
+      await deleteRecipe(recipe.id, getActiveHouseholdId());
+      setRecipes((prev) => prev.filter((r) => r.id !== recipe.id));
+      onShowToast('Рецепт видалено', `Страву «${recipe.title}» видалено.`, 'info');
+      window.dispatchEvent(new CustomEvent('ediens:refresh-data'));
+    } catch (err: unknown) {
+      const msg =
+        err instanceof EdiensApiError
+          ? err.problem?.detail || err.message
+          : 'Не вдалося видалити рецепт';
+      onShowToast('Помилка видалення', msg, 'error');
     }
   };
 
@@ -147,7 +198,19 @@ export function RecipeRecommendationView({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="default"
+            size="sm"
+            icon={<Plus className="h-3.5 w-3.5 text-zinc-950" />}
+            onClick={() => {
+              setEditingRecipe(null);
+              setIsFormModalOpen(true);
+            }}
+            className="text-xs"
+          >
+            + Новий рецепт
+          </Button>
           <div className="text-[11px] font-mono text-zinc-400 bg-zinc-900 border border-zinc-800 px-3 py-1.5 rounded-lg flex items-center gap-1.5">
             <ShieldCheck className="h-4 w-4 text-emerald-400" />
             <span>Транзакційне списання FEFO</span>
@@ -211,6 +274,12 @@ export function RecipeRecommendationView({
             key={recipe.id}
             recipe={recipe}
             onCook={handleCook}
+            onAddToPlan={handleAddToPlan}
+            onEdit={(r) => {
+              setEditingRecipe(r);
+              setIsFormModalOpen(true);
+            }}
+            onDelete={handleDeleteRecipe}
             onAddShortfall={async (items) => {
               await handleAddToShoppingList(
                 items.map((i) => ({
@@ -237,6 +306,21 @@ export function RecipeRecommendationView({
           onNavigateToShoppingList={onNavigateToShoppingList}
         />
       )}
+
+      {/* Create / Edit Recipe Modal */}
+      <RecipeFormModal
+        isOpen={isFormModalOpen}
+        onClose={() => {
+          setIsFormModalOpen(false);
+          setEditingRecipe(null);
+        }}
+        initialRecipe={editingRecipe}
+        onSaved={() => {
+          loadRecipes();
+          window.dispatchEvent(new CustomEvent('ediens:refresh-data'));
+        }}
+        onShowToast={onShowToast}
+      />
     </div>
   );
 }

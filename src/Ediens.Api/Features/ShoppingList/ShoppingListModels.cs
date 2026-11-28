@@ -59,6 +59,26 @@ public record TransferShoppingListResponse(
     [property: JsonPropertyName("message")] string Message
 );
 
+public record SmartShoppingItemDto(
+    [property: JsonPropertyName("productId")] Guid? ProductId,
+    [property: JsonPropertyName("productName")] string ProductName,
+    [property: JsonPropertyName("unit")] string Unit,
+    [property: JsonPropertyName("plannedRequiredQuantity")] decimal PlannedRequiredQuantity,
+    [property: JsonPropertyName("inStockQuantity")] decimal InStockQuantity,
+    [property: JsonPropertyName("missingFromPlannedQuantity")] decimal MissingFromPlannedQuantity,
+    [property: JsonPropertyName("manualQuantity")] decimal ManualQuantity,
+    [property: JsonPropertyName("totalToBuyQuantity")] decimal TotalToBuyQuantity,
+    [property: JsonPropertyName("source")] string Source,
+    [property: JsonPropertyName("recipeTitles")] List<string> RecipeTitles
+);
+
+public record SmartShoppingListResponse(
+    [property: JsonPropertyName("householdId")] Guid HouseholdId,
+    [property: JsonPropertyName("plannedRecipesCount")] int PlannedRecipesCount,
+    [property: JsonPropertyName("items")] List<SmartShoppingItemDto> Items,
+    [property: JsonPropertyName("manualItems")] List<ShoppingListItemResponse> ManualItems
+);
+
 public static class ProductSmartClassifier
 {
     public record SmartDefaults(string Location, int ShelfLifeDays);
