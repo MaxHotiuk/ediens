@@ -218,6 +218,25 @@ try
                     await db.Database.EnsureCreatedAsync();
                 }
 
+                // Гарантуємо наявність таблиці planned_recipes для існуючих БД PostgreSQL
+                if (db.Database.IsRelational())
+                {
+                    await db.Database.ExecuteSqlRawAsync("""
+                        CREATE TABLE IF NOT EXISTS planned_recipes (
+                            "Id" uuid NOT NULL PRIMARY KEY,
+                            "HouseholdId" uuid NOT NULL REFERENCES households("Id") ON DELETE CASCADE,
+                            "RecipeId" uuid NOT NULL REFERENCES recipes("Id") ON DELETE CASCADE,
+                            "Servings" integer NOT NULL DEFAULT 1,
+                            "PlannedDate" timestamp with time zone NULL,
+                            "Notes" character varying(500) NULL,
+                            "CreatedAt" timestamp with time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                            "UpdatedAt" timestamp with time zone NOT NULL DEFAULT CURRENT_TIMESTAMP
+                        );
+                        CREATE INDEX IF NOT EXISTS idx_planned_recipes_household_recipe
+                            ON planned_recipes ("HouseholdId", "RecipeId");
+                        """);
+                }
+
                 await DbInitializer.SeedAsync(db);
                 logger.LogInformation("База даних PostgreSQL успішно ініціалізована та заповнена базовими даними.");
             }

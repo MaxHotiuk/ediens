@@ -15,6 +15,9 @@ import {
   Plus,
   ShoppingCart,
   Users,
+  CalendarPlus,
+  Pencil,
+  Trash2,
 } from 'lucide-react';
 
 export interface RecipeShortfallItem {
@@ -30,6 +33,9 @@ export interface RecipeCardProps {
   recipe: Recipe;
   onCook: (recipe: Recipe, servings: number, mealType: string) => Promise<void> | void;
   onAddShortfall?: (items: RecipeShortfallItem[]) => Promise<void> | void;
+  onAddToPlan?: (recipe: Recipe, servings: number) => Promise<void> | void;
+  onEdit?: (recipe: Recipe) => void;
+  onDelete?: (recipe: Recipe) => Promise<void> | void;
 }
 
 export const MEAL_TYPES = [
@@ -39,12 +45,21 @@ export const MEAL_TYPES = [
   { value: 'Snack', label: 'Перекус' },
 ] as const;
 
-export function RecipeCard({ recipe, onCook, onAddShortfall }: RecipeCardProps) {
+export function RecipeCard({
+  recipe,
+  onCook,
+  onAddShortfall,
+  onAddToPlan,
+  onEdit,
+  onDelete,
+}: RecipeCardProps) {
   const [servings, setServings] = useState<number>(1);
   const [mealType, setMealType] = useState<string>('Dinner');
   const [showInstructions, setShowInstructions] = useState(false);
   const [isCooking, setIsCooking] = useState(false);
   const [isAddingShortfall, setIsAddingShortfall] = useState(false);
+  const [isAddingToPlan, setIsAddingToPlan] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   // Recalculate dynamic macros based on servings (1 to 8 portions)
   const scaledCalories = Math.round(recipe.totalCalories * servings);
@@ -99,10 +114,30 @@ export function RecipeCard({ recipe, onCook, onAddShortfall }: RecipeCardProps) 
     }
   };
 
+  const handleAddToPlanClick = async () => {
+    if (!onAddToPlan) return;
+    setIsAddingToPlan(true);
+    try {
+      await onAddToPlan(recipe, servings);
+    } finally {
+      setIsAddingToPlan(false);
+    }
+  };
+
+  const handleDeleteClick = async () => {
+    if (!onDelete) return;
+    setIsDeleting(true);
+    try {
+      await onDelete(recipe);
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
   return (
     <div className="group rounded-xl border border-zinc-800 bg-zinc-950/70 p-5 transition-all duration-200 hover:border-zinc-700 hover:bg-zinc-900/40 hover:shadow-xl hover:shadow-black/50 flex flex-col justify-between">
       <div className="space-y-4">
-        {/* Top Badges: Score & Prep Time */}
+        {/* Top Badges: Score & Prep Time & Edit/Delete */}
         <div className="flex items-center justify-between gap-2">
           <Badge
             variant={isAllAvailable ? 'fefo-fresh' : 'fefo-warning'}
@@ -112,9 +147,36 @@ export function RecipeCard({ recipe, onCook, onAddShortfall }: RecipeCardProps) 
             {isAllAvailable ? '100% в наявності' : `Бракує: ${missingCount}`}
           </Badge>
 
-          <div className="flex items-center gap-1.5 text-xs font-mono text-zinc-400 bg-zinc-900 px-2 py-0.5 rounded border border-zinc-800">
-            <Clock className="h-3 w-3 text-sky-400" />
-            <span>{recipe.prepTimeMinutes} хв</span>
+          <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 text-xs font-mono text-zinc-400 bg-zinc-900 px-2 py-0.5 rounded border border-zinc-800">
+              <Clock className="h-3 w-3 text-sky-400" />
+              <span>{recipe.prepTimeMinutes} хв</span>
+            </div>
+
+            {onEdit && (
+              <button
+                type="button"
+                onClick={() => onEdit(recipe)}
+                title="Редагувати рецепт"
+                aria-label="Редагувати рецепт"
+                className="p-1 rounded bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-white hover:border-zinc-700 transition-colors"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+              </button>
+            )}
+
+            {onDelete && (
+              <button
+                type="button"
+                onClick={handleDeleteClick}
+                disabled={isDeleting}
+                title="Видалити рецепт"
+                aria-label="Видалити рецепт"
+                className="p-1 rounded bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-rose-400 hover:border-rose-900/60 transition-colors disabled:opacity-40"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -273,7 +335,20 @@ export function RecipeCard({ recipe, onCook, onAddShortfall }: RecipeCardProps) 
           )}
         </button>
 
-        <div className="flex items-center gap-2 justify-end">
+        <div className="flex flex-wrap items-center gap-2 justify-end">
+          {onAddToPlan && (
+            <Button
+              variant="outline"
+              size="sm"
+              loading={isAddingToPlan}
+              icon={<CalendarPlus className="h-3.5 w-3.5 text-emerald-400" />}
+              onClick={handleAddToPlanClick}
+              className="text-xs border-emerald-800/60 text-emerald-300 hover:bg-emerald-950/40"
+            >
+              + У план
+            </Button>
+          )}
+
           {/* 1-Click Shortfall Purchase Button (when missing ingredients) */}
           {!isAllAvailable && onAddShortfall && (
             <Button
