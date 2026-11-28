@@ -1,5 +1,11 @@
-import { axiosInstance, getActiveHouseholdId } from './client';
-import { MeasurementUnit, Recipe, ShoppingListItem } from '../types/api';
+import { axiosInstance, ediensApi, getActiveHouseholdId } from './client';
+import {
+  CreateProductRequest,
+  MeasurementUnit,
+  ProductCatalogItem,
+  Recipe,
+  ShoppingListItem,
+} from '../types/api';
 
 // ============================================================================
 // DTO Interfaces for Recipes CRUD, Planned Recipes & Smart Shopping List
@@ -19,13 +25,8 @@ export interface RecipeIngredientInput {
 export interface CreateOrUpdateRecipePayload {
   householdId?: string;
   title: string;
-  description: string;
   instructions: string;
-  prepTimeMinutes: number;
-  totalCalories?: number;
-  totalProtein?: number;
-  totalFat?: number;
-  totalCarbs?: number;
+  prepTimeMinutes?: number;
   ingredients: RecipeIngredientInput[];
 }
 
@@ -53,7 +54,6 @@ export interface PlannedRecipeItem {
   recipeId: string;
   recipeTitle?: string;
   title?: string;
-  description?: string;
   prepTimeMinutes?: number;
   servings: number;
   plannedDate?: string | null;
@@ -235,4 +235,16 @@ export async function syncFromPlanned(householdId?: string): Promise<SyncFromPla
     {}
   );
   return res.data;
+}
+
+// ============================================================================
+// Products Catalog Search & Quick Create
+// ============================================================================
+
+export async function searchProducts(query: string, limit = 10): Promise<ProductCatalogItem[]> {
+  return ediensApi.products.search(query, limit);
+}
+
+export async function createProduct(payload: CreateProductRequest): Promise<ProductCatalogItem> {
+  return ediensApi.products.create(payload);
 }

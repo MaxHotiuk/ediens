@@ -148,10 +148,12 @@ export function RecipeCard({
           </Badge>
 
           <div className="flex items-center gap-1.5">
-            <div className="flex items-center gap-1.5 text-xs font-mono text-zinc-400 bg-zinc-900 px-2 py-0.5 rounded border border-zinc-800">
-              <Clock className="h-3 w-3 text-sky-400" />
-              <span>{recipe.prepTimeMinutes} хв</span>
-            </div>
+            {recipe.prepTimeMinutes > 0 && (
+              <div className="flex items-center gap-1.5 text-xs font-mono text-zinc-400 bg-zinc-900 px-2 py-0.5 rounded border border-zinc-800">
+                <Clock className="h-3 w-3 text-sky-400" />
+                <span>{recipe.prepTimeMinutes} хв</span>
+              </div>
+            )}
 
             {onEdit && (
               <button
@@ -180,7 +182,7 @@ export function RecipeCard({
           </div>
         </div>
 
-        {/* Title & Description */}
+        {/* Title */}
         <div>
           <div className="flex items-start justify-between gap-2">
             <h3 className="font-semibold text-zinc-100 text-base tracking-tight group-hover:text-white">
@@ -193,9 +195,6 @@ export function RecipeCard({
               </span>
             )}
           </div>
-          <p className="text-xs text-zinc-400 leading-relaxed mt-1.5 line-clamp-2">
-            {recipe.description}
-          </p>
         </div>
 
         {/* Servings Stepper & Meal Type Dispatch Row */}

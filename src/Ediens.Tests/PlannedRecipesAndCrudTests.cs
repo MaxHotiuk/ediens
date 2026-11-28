@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using Ediens.Api.Features.Common;
 using Ediens.Api.Features.Inventory;
+using Ediens.Api.Features.Products;
 using Ediens.Api.Features.Recipes;
 using Xunit;
 
@@ -25,7 +26,6 @@ public class PlannedRecipesAndCrudTests : IClassFixture<EdiensTestApplication>
         var createRequest = new CreateOrUpdateRecipeRequest(
             HouseholdId: DatabaseSeeder.MainHouseholdId,
             Title: "Вівсянка з ягодами",
-            Description: "Швидкий сніданок",
             Instructions: "Залити окропом та додати ягоди",
             PrepTimeMinutes: 10,
             Calories: null,
@@ -60,7 +60,6 @@ public class PlannedRecipesAndCrudTests : IClassFixture<EdiensTestApplication>
         var updateRequest = new CreateOrUpdateRecipeRequest(
             HouseholdId: DatabaseSeeder.MainHouseholdId,
             Title: "Вівсянка з медом",
-            Description: "Оновлений сніданок",
             Instructions: "Варити 5 хвилин",
             PrepTimeMinutes: 15,
             Calories: 410m,
@@ -79,7 +78,7 @@ public class PlannedRecipesAndCrudTests : IClassFixture<EdiensTestApplication>
         Assert.NotNull(updated);
         Assert.Equal("Вівсянка з медом", updated.Title);
         Assert.Equal(15, updated.PrepTimeMinutes);
-        Assert.Equal(410m, updated.Calories);
+        Assert.Equal(100m, updated.Calories);
         Assert.Single(updated.Ingredients);
 
         // 4. Delete
@@ -100,7 +99,6 @@ public class PlannedRecipesAndCrudTests : IClassFixture<EdiensTestApplication>
         var invalidRequest = new CreateOrUpdateRecipeRequest(
             HouseholdId: DatabaseSeeder.MainHouseholdId,
             Title: "   ",
-            Description: null,
             Instructions: null,
             PrepTimeMinutes: 0,
             Calories: null,
@@ -111,6 +109,108 @@ public class PlannedRecipesAndCrudTests : IClassFixture<EdiensTestApplication>
 
         var response = await client.PostAsJsonAsync("/api/v1/recipes", invalidRequest);
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task RecipeCreate_OptionalPrepTimeAndAutoMacros_WorksAsExpected()
+    {
+        var client = _app.CreateUserClient(DatabaseSeeder.OlegUserId);
+
+        // 1. Create without prepTimeMinutes (null -> stored as 0) and with manual macros that must be ignored
+        var createWithoutPrepTime = new CreateOrUpdateRecipeRequest(
+            HouseholdId: DatabaseSeeder.MainHouseholdId,
+            Title: "Швидкий салат без часу",
+            Instructions: null,
+            PrepTimeMinutes: null,
+            Calories: 9999m,
+            Protein: 999m,
+            Fat: 999m,
+            Carbs: 999m,
+            Ingredients: new List<RecipeIngredientRequest>
+            {
+                new(DatabaseSeeder.SpinachProductId, "Шпинат свіжий 'Верес'", 200m, "g")
+            });
+
+        var resp1 = await client.PostAsJsonAsync("/api/v1/recipes", createWithoutPrepTime);
+        Assert.Equal(HttpStatusCode.Created, resp1.StatusCode);
+
+        var created1 = await resp1.Content.ReadFromJsonAsync<RecipeSummaryDto>();
+        Assert.NotNull(created1);
+        Assert.Equal(0, created1.PrepTimeMinutes);
+        Assert.NotEqual(9999m, created1.Calories);
+        Assert.True(created1.Calories > 0);
+
+        // 2. Create with prepTimeMinutes = 0 succeeds
+        var createZeroPrep = new CreateOrUpdateRecipeRequest(
+            HouseholdId: DatabaseSeeder.MainHouseholdId,
+            Title: "Рецепт з нульовим часом",
+            PrepTimeMinutes: 0,
+            Ingredients: new List<RecipeIngredientRequest>
+            {
+                new(DatabaseSeeder.SpinachProductId, "Шпинат свіжий 'Верес'", 100m, "g")
+            });
+
+        var resp2 = await client.PostAsJsonAsync("/api/v1/recipes", createZeroPrep);
+        Assert.Equal(HttpStatusCode.Created, resp2.StatusCode);
+        var created2 = await resp2.Content.ReadFromJsonAsync<RecipeSummaryDto>();
+        Assert.NotNull(created2);
+        Assert.Equal(0, created2.PrepTimeMinutes);
+
+        // 3. Create with negative prepTimeMinutes fails validation
+        var createNegativePrep = new CreateOrUpdateRecipeRequest(
+            HouseholdId: DatabaseSeeder.MainHouseholdId,
+            Title: "Невалідний час",
+            PrepTimeMinutes: -5,
+            Ingredients: new List<RecipeIngredientRequest>());
+
+        var resp3 = await client.PostAsJsonAsync("/api/v1/recipes", createNegativePrep);
+        Assert.Equal(HttpStatusCode.BadRequest, resp3.StatusCode);
+
+        // Cleanup
+        await client.DeleteAsync($"/api/v1/recipes/{created1.Id}?householdId={DatabaseSeeder.MainHouseholdId}");
+        await client.DeleteAsync($"/api/v1/recipes/{created2.Id}?householdId={DatabaseSeeder.MainHouseholdId}");
+    }
+
+    [Fact]
+    public async Task CreateProduct_ValidDuplicateAndInvalid_ReturnsExpectedStatuses()
+    {
+        var client = _app.CreateUserClient(DatabaseSeeder.OlegUserId);
+        var uniqueName = $"Авокадо Хасс {Guid.NewGuid():N}";
+
+        // 1. Valid create -> 201 Created
+        var createReq = new CreateProductRequest(
+            Name: uniqueName,
+            CaloriesPer100g: 160m,
+            ProteinPer100g: 2m,
+            FatPer100g: 15m,
+            CarbsPer100g: 9m,
+            Barcode: "4820001122334");
+
+        var createResp = await client.PostAsJsonAsync("/api/v1/products", createReq);
+        Assert.Equal(HttpStatusCode.Created, createResp.StatusCode);
+
+        var created = await createResp.Content.ReadFromJsonAsync<ProductDto>();
+        Assert.NotNull(created);
+        Assert.NotEqual(Guid.Empty, created.Id);
+        Assert.Equal(uniqueName, created.Name);
+        Assert.Equal(160m, created.CaloriesPer100g);
+        Assert.Equal(2m, created.ProteinPer100g);
+        Assert.Equal(15m, created.FatPer100g);
+        Assert.Equal(9m, created.CarbsPer100g);
+        Assert.Equal("4820001122334", created.Barcode);
+
+        // 2. Duplicate (case-insensitive) -> 409 Conflict
+        var dupResp = await client.PostAsJsonAsync("/api/v1/products", createReq with { Name = uniqueName.ToUpperInvariant() });
+        Assert.Equal(HttpStatusCode.Conflict, dupResp.StatusCode);
+
+        // 3. Invalid (empty name / negative macro) -> 400 BadRequest
+        var invalidResp = await client.PostAsJsonAsync("/api/v1/products", new CreateProductRequest(
+            Name: "   ",
+            CaloriesPer100g: -10m,
+            ProteinPer100g: 0m,
+            FatPer100g: 0m,
+            CarbsPer100g: 0m));
+        Assert.Equal(HttpStatusCode.BadRequest, invalidResp.StatusCode);
     }
 
     [Fact]

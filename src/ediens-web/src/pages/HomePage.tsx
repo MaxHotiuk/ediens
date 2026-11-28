@@ -254,8 +254,7 @@ export function HomePage({ onShowToast, onNavigateToShoppingList }: HomePageProp
   const filteredCatalog = catalogRecipes.filter(
     (r) =>
       !pickerSearch.trim() ||
-      r.title.toLowerCase().includes(pickerSearch.trim().toLowerCase()) ||
-      r.description?.toLowerCase().includes(pickerSearch.trim().toLowerCase())
+      r.title.toLowerCase().includes(pickerSearch.trim().toLowerCase())
   );
 
   return (
@@ -383,7 +382,7 @@ export function HomePage({ onShowToast, onNavigateToShoppingList }: HomePageProp
                           {isAllAvailable ? 'Все в наявності' : `Бракує: ${missingCount}`}
                         </Badge>
                       </div>
-                      {prepTime !== undefined && (
+                      {prepTime !== undefined && prepTime > 0 && (
                         <div className="flex items-center gap-1 text-[11px] font-mono text-zinc-400">
                           <Clock className="h-3 w-3 text-sky-400" />
                           <span>{prepTime} хв</span>
@@ -517,19 +516,16 @@ export function HomePage({ onShowToast, onNavigateToShoppingList }: HomePageProp
                       </Badge>
                     )}
 
-                    <div className="flex items-center gap-1 text-xs font-mono text-zinc-400">
-                      <Clock className="h-3 w-3 text-sky-400" />
-                      <span>{recipe.prepTimeMinutes} хв</span>
-                    </div>
+                    {recipe.prepTimeMinutes > 0 && (
+                      <div className="flex items-center gap-1 text-xs font-mono text-zinc-400">
+                        <Clock className="h-3 w-3 text-sky-400" />
+                        <span>{recipe.prepTimeMinutes} хв</span>
+                      </div>
+                    )}
                   </div>
 
                   <div>
                     <h3 className="font-semibold text-zinc-100 text-sm">{recipe.title}</h3>
-                    {recipe.description && (
-                      <p className="text-xs text-zinc-400 mt-1 line-clamp-2">
-                        {recipe.description}
-                      </p>
-                    )}
                   </div>
 
                   <div className="grid grid-cols-4 gap-1.5 p-2 rounded-lg bg-zinc-900/60 border border-zinc-800/60 text-center font-mono text-[11px]">
@@ -627,7 +623,8 @@ export function HomePage({ onShowToast, onNavigateToShoppingList }: HomePageProp
                   <div className="min-w-0">
                     <div className="font-medium text-sm text-zinc-100 truncate">{r.title}</div>
                     <div className="text-[11px] text-zinc-400 font-mono">
-                      {r.prepTimeMinutes} хв • {Math.round(r.totalCalories)} ккал
+                      {r.prepTimeMinutes > 0 ? `${r.prepTimeMinutes} хв • ` : ''}
+                      {Math.round(r.totalCalories)} ккал
                     </div>
                   </div>
                   <Button

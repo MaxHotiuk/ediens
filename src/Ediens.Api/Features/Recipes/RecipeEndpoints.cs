@@ -108,7 +108,6 @@ public static class RecipeEndpoints
                 recommendations.Add(new RecipeRecommendationItem(
                     RecipeId: recipe.Id,
                     Title: recipe.Title,
-                    Description: recipe.Description,
                     Instructions: recipe.Instructions,
                     PrepTimeMinutes: recipe.PrepTimeMinutes,
                     Calories: recipe.TotalCalories,
@@ -377,9 +376,8 @@ public static class RecipeEndpoints
                 Id = Guid.NewGuid(),
                 HouseholdId = request.HouseholdId,
                 Title = request.Title.Trim(),
-                Description = request.Description?.Trim() ?? string.Empty,
                 Instructions = request.Instructions?.Trim() ?? string.Empty,
-                PrepTimeMinutes = request.PrepTimeMinutes,
+                PrepTimeMinutes = request.PrepTimeMinutes ?? 0,
                 CreatedAt = now,
                 UpdatedAt = now
             };
@@ -392,10 +390,10 @@ public static class RecipeEndpoints
                 recipe.Ingredients.Add(ing);
             }
 
-            recipe.TotalCalories = request.Calories ?? computedCalories;
-            recipe.TotalProtein = request.Protein ?? computedProtein;
-            recipe.TotalFat = request.Fat ?? computedFat;
-            recipe.TotalCarbs = request.Carbs ?? computedCarbs;
+            recipe.TotalCalories = computedCalories;
+            recipe.TotalProtein = computedProtein;
+            recipe.TotalFat = computedFat;
+            recipe.TotalCarbs = computedCarbs;
 
             db.Recipes.Add(recipe);
             await db.SaveChangesAsync(ct);
@@ -466,13 +464,12 @@ public static class RecipeEndpoints
             }
 
             recipe.Title = request.Title.Trim();
-            recipe.Description = request.Description?.Trim() ?? string.Empty;
             recipe.Instructions = request.Instructions?.Trim() ?? string.Empty;
-            recipe.PrepTimeMinutes = request.PrepTimeMinutes;
-            recipe.TotalCalories = request.Calories ?? computedCalories;
-            recipe.TotalProtein = request.Protein ?? computedProtein;
-            recipe.TotalFat = request.Fat ?? computedFat;
-            recipe.TotalCarbs = request.Carbs ?? computedCarbs;
+            recipe.PrepTimeMinutes = request.PrepTimeMinutes ?? 0;
+            recipe.TotalCalories = computedCalories;
+            recipe.TotalProtein = computedProtein;
+            recipe.TotalFat = computedFat;
+            recipe.TotalCarbs = computedCarbs;
             recipe.UpdatedAt = DateTime.UtcNow;
 
             await db.SaveChangesAsync(ct);
@@ -759,9 +756,9 @@ public static class RecipeEndpoints
         {
             errors["title"] = new[] { "Title is required and cannot be empty." };
         }
-        if (request.PrepTimeMinutes <= 0)
+        if (request.PrepTimeMinutes.HasValue && request.PrepTimeMinutes.Value < 0)
         {
-            errors["prepTimeMinutes"] = new[] { "PrepTimeMinutes must be greater than 0." };
+            errors["prepTimeMinutes"] = new[] { "PrepTimeMinutes cannot be negative." };
         }
         return errors;
     }
@@ -877,7 +874,6 @@ public static class RecipeEndpoints
             Id: recipe.Id,
             HouseholdId: recipe.HouseholdId,
             Title: recipe.Title,
-            Description: recipe.Description,
             Instructions: recipe.Instructions,
             PrepTimeMinutes: recipe.PrepTimeMinutes,
             Calories: recipe.TotalCalories,
@@ -918,7 +914,6 @@ public static class RecipeEndpoints
             HouseholdId: planned.HouseholdId,
             RecipeId: planned.RecipeId,
             RecipeTitle: planned.Recipe.Title,
-            Description: planned.Recipe.Description,
             PrepTimeMinutes: planned.Recipe.PrepTimeMinutes,
             Calories: Math.Round(planned.Recipe.TotalCalories * planned.Servings, 1),
             Protein: Math.Round(planned.Recipe.TotalProtein * planned.Servings, 1),
