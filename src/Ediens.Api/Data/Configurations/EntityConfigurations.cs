@@ -209,7 +209,6 @@ public class RecipeConfiguration : IEntityTypeConfiguration<Recipe>
         builder.HasKey(e => e.Id);
 
         builder.Property(e => e.Title).HasMaxLength(255).IsRequired();
-        builder.Property(e => e.Description).IsRequired();
         builder.Property(e => e.Instructions).IsRequired();
         builder.Property(e => e.TotalCalories).HasPrecision(7, 2).IsRequired();
         builder.Property(e => e.TotalProtein).HasPrecision(6, 2).IsRequired();

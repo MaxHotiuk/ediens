@@ -192,7 +192,6 @@ public static class DatabaseSeeder
             {
                 Id = ChickenDinnerRecipeId,
                 Title = "Куряче філе з гречкою та шпинатом",
-                Description = "Високобілкова вечеря зі свіжим шпинатом та філе.",
                 Instructions = "1. Відварити гречану крупу до готовності. 2. Обсмажити куряче філе на сковороді. 3. Додати свіжий шпинат на 2 хвилини.",
                 TotalCalories = 520.0m,
                 TotalProtein = 58.0m,

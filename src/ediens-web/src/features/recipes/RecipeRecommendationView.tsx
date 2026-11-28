@@ -176,7 +176,7 @@ export function RecipeRecommendationView({
       return (r.ingredients || []).every((ing) => ing.isAvailable);
     }
     if (filterMode === 'quick') {
-      return r.prepTimeMinutes <= 15;
+      return r.prepTimeMinutes > 0 && r.prepTimeMinutes <= 15;
     }
     if (filterMode === 'highProtein') {
       return r.totalProtein >= 30;
