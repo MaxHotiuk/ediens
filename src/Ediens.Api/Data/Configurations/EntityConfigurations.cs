@@ -326,3 +326,30 @@ public class IdempotencyRecordConfiguration : IEntityTypeConfiguration<Idempoten
         builder.HasIndex(e => e.ExpiresAt).HasDatabaseName("idx_idempotency_expiry");
     }
 }
+
+public class PlannedRecipeConfiguration : IEntityTypeConfiguration<PlannedRecipe>
+{
+    public void Configure(EntityTypeBuilder<PlannedRecipe> builder)
+    {
+        builder.ToTable("planned_recipes");
+        builder.HasKey(e => e.Id);
+
+        builder.Property(e => e.Servings).IsRequired().HasDefaultValue(1);
+        builder.Property(e => e.Notes).HasMaxLength(500);
+        builder.Property(e => e.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
+        builder.Property(e => e.UpdatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+        builder.HasOne(e => e.Household)
+            .WithMany()
+            .HasForeignKey(e => e.HouseholdId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasOne(e => e.Recipe)
+            .WithMany()
+            .HasForeignKey(e => e.RecipeId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasIndex(e => new { e.HouseholdId, e.RecipeId })
+            .HasDatabaseName("idx_planned_recipes_household_recipe");
+    }
+}

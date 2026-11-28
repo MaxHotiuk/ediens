@@ -1,0 +1,238 @@
+import { axiosInstance, getActiveHouseholdId } from './client';
+import { MeasurementUnit, Recipe, ShoppingListItem } from '../types/api';
+
+// ============================================================================
+// DTO Interfaces for Recipes CRUD, Planned Recipes & Smart Shopping List
+// ============================================================================
+
+export interface RecipeIngredientInput {
+  productId?: string;
+  productName: string;
+  quantity: number;
+  unit: MeasurementUnit;
+  calories?: number;
+  protein?: number;
+  fat?: number;
+  carbs?: number;
+}
+
+export interface CreateOrUpdateRecipePayload {
+  householdId?: string;
+  title: string;
+  description: string;
+  instructions: string;
+  prepTimeMinutes: number;
+  totalCalories?: number;
+  totalProtein?: number;
+  totalFat?: number;
+  totalCarbs?: number;
+  ingredients: RecipeIngredientInput[];
+}
+
+export interface RecipeWithMeta extends Recipe {
+  householdId?: string | null;
+  isCustom?: boolean;
+  expiringIngredientsCount?: number;
+  canCookImmediately?: boolean;
+  matchScore?: number;
+}
+
+export interface PlannedRecipeIngredientStatus {
+  productId?: string;
+  productName: string;
+  requiredQuantity: number;
+  availableQuantity: number;
+  shortfall: number;
+  unit: MeasurementUnit;
+  isAvailable: boolean;
+}
+
+export interface PlannedRecipeItem {
+  id: string;
+  householdId?: string;
+  recipeId: string;
+  recipeTitle?: string;
+  title?: string;
+  description?: string;
+  prepTimeMinutes?: number;
+  servings: number;
+  plannedDate?: string | null;
+  notes?: string | null;
+  totalCalories?: number;
+  totalProtein?: number;
+  totalFat?: number;
+  totalCarbs?: number;
+  canCookImmediately?: boolean;
+  missingIngredientsCount?: number;
+  ingredients?: PlannedRecipeIngredientStatus[];
+  recipe?: RecipeWithMeta;
+}
+
+export interface UpdatePlannedRecipePayload {
+  servings?: number;
+  plannedDate?: string | null;
+  notes?: string | null;
+}
+
+export interface SmartShoppingItem {
+  productName: string;
+  unit: MeasurementUnit | string;
+  plannedQuantity: number;
+  inFridgeQuantity: number;
+  manualQuantity: number;
+  totalToBuyQuantity: number;
+  recipeNames?: string[];
+  recipes?: string[];
+  isPurchased?: boolean;
+}
+
+export interface SmartShoppingListResponse {
+  householdId?: string;
+  items: SmartShoppingItem[];
+  totalItemsCount?: number;
+}
+
+export interface SyncFromPlannedResponse {
+  addedCount?: number;
+  updatedCount?: number;
+  items?: ShoppingListItem[];
+  message?: string;
+}
+
+// ============================================================================
+// Response Unwrap Helpers
+// ============================================================================
+
+function unwrapList<T>(data: unknown, keys: string[]): T[] {
+  if (Array.isArray(data)) {
+    return data as T[];
+  }
+  if (data && typeof data === 'object') {
+    const record = data as Record<string, unknown>;
+    for (const key of keys) {
+      if (Array.isArray(record[key])) {
+        return record[key] as T[];
+      }
+    }
+  }
+  return [];
+}
+
+// ============================================================================
+// Recipes CRUD & Expiring Recommendations
+// ============================================================================
+
+export async function getRecipes(householdId?: string): Promise<RecipeWithMeta[]> {
+  const hid = householdId || getActiveHouseholdId();
+  const res = await axiosInstance.get<RecipeWithMeta[] | { recipes?: RecipeWithMeta[]; items?: RecipeWithMeta[] }>(
+    '/recipes',
+    { params: { householdId: hid } }
+  );
+  return unwrapList<RecipeWithMeta>(res.data, ['recipes', 'items', 'recommendations']);
+}
+
+export async function createRecipe(payload: CreateOrUpdateRecipePayload): Promise<RecipeWithMeta> {
+  const hid = payload.householdId || getActiveHouseholdId();
+  const res = await axiosInstance.post<RecipeWithMeta>('/recipes', {
+    ...payload,
+    householdId: hid,
+  });
+  return res.data;
+}
+
+export async function updateRecipe(id: string, payload: CreateOrUpdateRecipePayload): Promise<RecipeWithMeta> {
+  const hid = payload.householdId || getActiveHouseholdId();
+  const res = await axiosInstance.put<RecipeWithMeta>(`/recipes/${id}`, {
+    ...payload,
+    householdId: hid,
+  });
+  return res.data;
+}
+
+export async function deleteRecipe(id: string, householdId?: string): Promise<void> {
+  const hid = householdId || getActiveHouseholdId();
+  await axiosInstance.delete(`/recipes/${id}`, {
+    params: { householdId: hid },
+  });
+}
+
+export async function getExpiringRecommendations(householdId?: string): Promise<RecipeWithMeta[]> {
+  const hid = householdId || getActiveHouseholdId();
+  const res = await axiosInstance.get<
+    RecipeWithMeta[] | { recommendations?: RecipeWithMeta[]; items?: RecipeWithMeta[] }
+  >('/recipes/recommendations', {
+    params: { householdId: hid, expiringOnly: true },
+  });
+  return unwrapList<RecipeWithMeta>(res.data, ['recommendations', 'items', 'recipes']);
+}
+
+// ============================================================================
+// Planned Recipes API
+// ============================================================================
+
+export async function getPlannedRecipes(householdId?: string): Promise<PlannedRecipeItem[]> {
+  const hid = householdId || getActiveHouseholdId();
+  const res = await axiosInstance.get<
+    PlannedRecipeItem[] | { items?: PlannedRecipeItem[]; plannedRecipes?: PlannedRecipeItem[] }
+  >(`/households/${hid}/planned-recipes`);
+  return unwrapList<PlannedRecipeItem>(res.data, ['items', 'plannedRecipes']);
+}
+
+export async function addPlannedRecipe(
+  recipeId: string,
+  servings = 1,
+  householdId?: string
+): Promise<PlannedRecipeItem> {
+  const hid = householdId || getActiveHouseholdId();
+  const res = await axiosInstance.post<PlannedRecipeItem>(`/households/${hid}/planned-recipes`, {
+    recipeId,
+    servings,
+  });
+  return res.data;
+}
+
+export async function updatePlannedRecipe(
+  plannedId: string,
+  payload: UpdatePlannedRecipePayload,
+  householdId?: string
+): Promise<PlannedRecipeItem> {
+  const hid = householdId || getActiveHouseholdId();
+  const res = await axiosInstance.patch<PlannedRecipeItem>(
+    `/households/${hid}/planned-recipes/${plannedId}`,
+    payload
+  );
+  return res.data;
+}
+
+export async function removePlannedRecipe(plannedId: string, householdId?: string): Promise<void> {
+  const hid = householdId || getActiveHouseholdId();
+  await axiosInstance.delete(`/households/${hid}/planned-recipes/${plannedId}`);
+}
+
+// ============================================================================
+// Smart Stacked Shopping List API
+// ============================================================================
+
+export async function getSmartShoppingList(householdId?: string): Promise<SmartShoppingListResponse> {
+  const hid = householdId || getActiveHouseholdId();
+  const res = await axiosInstance.get<SmartShoppingListResponse | SmartShoppingItem[]>(
+    `/households/${hid}/shopping-list/smart`
+  );
+  if (Array.isArray(res.data)) {
+    return { householdId: hid, items: res.data, totalItemsCount: res.data.length };
+  }
+  return {
+    householdId: res.data?.householdId || hid,
+    items: Array.isArray(res.data?.items) ? res.data.items : [],
+    totalItemsCount: res.data?.totalItemsCount,
+  };
+}
+
+export async function syncFromPlanned(householdId?: string): Promise<SyncFromPlannedResponse> {
+  const hid = householdId || getActiveHouseholdId();
+  const res = await axiosInstance.post<SyncFromPlannedResponse>(
+    `/households/${hid}/shopping-list/sync-from-planned`,
+    {}
+  );
+  return res.data;
+}
