@@ -1,7 +1,5 @@
 import { useState, useEffect } from 'react';
 import {
-  Button,
-  Modal,
   RateLimitBanner,
   ToastContainer,
   ToastMessage,
@@ -11,40 +9,52 @@ import {
   Home,
   Refrigerator,
   Activity,
-  Sparkles,
   ShoppingCart,
-  ShieldAlert,
   Wifi,
   WifiOff,
-  CheckCircle,
 } from 'lucide-react';
 import { ErrorListeners } from './api/errorHandler';
 import {
+  ediensApi,
   generateUuid,
   HouseholdSummary,
   setActiveHouseholdId,
   DEFAULT_HOUSEHOLD_ID,
 } from './api/client';
+import { RecipeWithMeta } from './api/recipesAndPlanning';
 import { HouseholdSelector } from './features/household/HouseholdSelector';
 import { HouseholdModal } from './features/household/HouseholdModal';
 // Page Views
 import { HomePage } from './pages/HomePage';
 import { InventoryPage } from './pages/InventoryPage';
 import { MacroTrackerPage } from './pages/MacroTrackerPage';
-import { RecipesPage } from './pages/RecipesPage';
 import { ShoppingListPage } from './pages/ShoppingListPage';
+import { RecipeDetailPage } from './pages/RecipeDetailPage';
 
-type TabView = 'home' | 'inventory' | 'macros' | 'recipes' | 'shopping' | 'testbench';
+type TabView = 'home' | 'inventory' | 'macros' | 'shopping';
+
+function parseHashToTab(rawHash: string): TabView | null {
+  const normalized = rawHash.replace('#', '');
+  if (normalized === 'recipes') {
+    return 'home';
+  }
+  if (['home', 'inventory', 'macros', 'shopping'].includes(normalized)) {
+    return normalized as TabView;
+  }
+  return null;
+}
 
 export function App() {
   // Navigation / Router State
   const [activeTab, setActiveTab] = useState<TabView>(() => {
-    const hash = window.location.hash.replace('#', '') as TabView;
-    if (['home', 'inventory', 'macros', 'recipes', 'shopping', 'testbench'].includes(hash)) {
-      return hash;
-    }
-    return 'home';
+    return parseHashToTab(window.location.hash) ?? 'home';
   });
+
+  const [selectedRecipe, setSelectedRecipe] = useState<{
+    id: string;
+    recipe?: RecipeWithMeta | null;
+    isPlanned?: boolean;
+  } | null>(null);
 
   // Global Toasts
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -60,9 +70,6 @@ export function App() {
     unit: string;
     currentETag?: string;
   } | null>(null);
-
-  // Spec Info Modal
-  const [isSpecModalOpen, setIsSpecModalOpen] = useState(false);
 
   // Active Household & Modal State
   const [activeHousehold, setActiveHousehold] = useState<HouseholdSummary | null>(null);
@@ -83,10 +90,43 @@ export function App() {
     }
   }, [activeHouseholdId]);
 
+  // Ensure activeHousehold is loaded so membersCount is always known
+  useEffect(() => {
+    if (activeHousehold && activeHousehold.id === activeHouseholdId) {
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const households = await ediensApi.households.getHouseholds();
+        if (cancelled) return;
+        const match = households.find((h) => h.id === activeHouseholdId) || households[0];
+        if (match) {
+          setActiveHousehold(match);
+          return;
+        }
+      } catch {
+        // Fallback to getHouseholdById below
+      }
+      try {
+        const single = await ediensApi.households.getHouseholdById(activeHouseholdId);
+        if (!cancelled && single) {
+          setActiveHousehold(single);
+        }
+      } catch {
+        // Ignore if unavailable
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeHousehold, activeHouseholdId]);
+
   const handleSelectHousehold = (household: HouseholdSummary) => {
     setActiveHousehold(household);
     setActiveHouseholdIdState(household.id);
     setActiveHouseholdId(household.id);
+    setSelectedRecipe(null);
     if (typeof sessionStorage !== 'undefined') {
       sessionStorage.setItem('ediens_active_household_id', household.id);
     }
@@ -104,7 +144,6 @@ export function App() {
 
   // Connectivity state
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
-  const [offlineChanges] = useState(0);
 
   const addToast = (toast: Omit<ToastMessage, 'id'>) => {
     const id = generateUuid();
@@ -118,9 +157,9 @@ export function App() {
   // Sync hash routing
   useEffect(() => {
     const handleHashChange = () => {
-      const hash = window.location.hash.replace('#', '') as TabView;
-      if (['home', 'inventory', 'macros', 'recipes', 'shopping', 'testbench'].includes(hash)) {
-        setActiveTab(hash);
+      const nextTab = parseHashToTab(window.location.hash);
+      if (nextTab) {
+        setActiveTab(nextTab);
       }
     };
     window.addEventListener('hashchange', handleHashChange);
@@ -129,6 +168,7 @@ export function App() {
 
   const switchTab = (tab: TabView) => {
     setActiveTab(tab);
+    setSelectedRecipe(null);
     window.location.hash = tab;
   };
 
@@ -297,18 +337,6 @@ export function App() {
             </button>
 
             <button
-              onClick={() => switchTab('recipes')}
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
-                activeTab === 'recipes'
-                  ? 'bg-zinc-800 text-white border border-zinc-700 shadow-sm'
-                  : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
-              }`}
-            >
-              <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
-              <span>Рецепти</span>
-            </button>
-
-            <button
               onClick={() => switchTab('shopping')}
               className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
                 activeTab === 'shopping'
@@ -334,7 +362,7 @@ export function App() {
               {isOffline ? (
                 <>
                   <WifiOff className="h-3 w-3 text-amber-400" />
-                  <span>OFFLINE {offlineChanges > 0 ? `(${offlineChanges})` : ''}</span>
+                  <span>OFFLINE</span>
                 </>
               ) : (
                 <>
@@ -343,31 +371,38 @@ export function App() {
                 </>
               )}
             </div>
-
-            <Button
-              variant="outline"
-              size="sm"
-              icon={<ShieldAlert className="h-3.5 w-3.5 text-sky-400" />}
-              onClick={() => setIsSpecModalOpen(true)}
-              className="text-xs"
-            >
-              Архітектура
-            </Button>
           </div>
         </div>
       </header>
 
       {/* Main Feature View Container */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
-        {activeTab === 'home' && (
-          <HomePage
-            key={activeHouseholdId}
-            onShowToast={(title, description, variant) =>
-              addToast({ title, description, variant })
-            }
-            onNavigateToShoppingList={() => switchTab('shopping')}
-          />
-        )}
+        {activeTab === 'home' &&
+          (selectedRecipe ? (
+            <RecipeDetailPage
+              key={`${activeHouseholdId}-${selectedRecipe.id}`}
+              recipeId={selectedRecipe.id}
+              initialRecipe={selectedRecipe.recipe}
+              isPlanned={selectedRecipe.isPlanned}
+              onBack={() => setSelectedRecipe(null)}
+              onShowToast={(title, description, variant) =>
+                addToast({ title, description, variant })
+              }
+              onRecipeChanged={() => window.dispatchEvent(new CustomEvent('ediens:refresh-data'))}
+            />
+          ) : (
+            <HomePage
+              key={activeHouseholdId}
+              onShowToast={(title, description, variant) =>
+                addToast({ title, description, variant })
+              }
+              onNavigateToShoppingList={() => switchTab('shopping')}
+              onOpenRecipe={(recipeId, recipe, isPlanned) =>
+                setSelectedRecipe({ id: recipeId, recipe, isPlanned })
+              }
+              householdMembersCount={activeHousehold?.membersCount ?? 1}
+            />
+          ))}
 
         {activeTab === 'inventory' && (
           <InventoryPage
@@ -384,16 +419,6 @@ export function App() {
             onShowToast={(title, description, variant) =>
               addToast({ title, description, variant })
             }
-          />
-        )}
-
-        {activeTab === 'recipes' && (
-          <RecipesPage
-            key={activeHouseholdId}
-            onShowToast={(title, description, variant) =>
-              addToast({ title, description, variant })
-            }
-            onNavigateToShoppingList={() => switchTab('shopping')}
           />
         )}
 
@@ -447,66 +472,6 @@ export function App() {
           }}
         />
       )}
-
-      {/* Architecture Spec Modal */}
-      <Modal
-        isOpen={isSpecModalOpen}
-        onClose={() => setIsSpecModalOpen(false)}
-        maxWidth="lg"
-        title="Специфікація TASK-07: React Interactive Feature Views"
-        description="Повний перелік реалізованих інтерактивних підсистем згідно з AGENTS.md та KNOWLEDGE.md"
-        footer={
-          <Button variant="default" size="sm" onClick={() => setIsSpecModalOpen(false)}>
-            Закрити
-          </Button>
-        }
-      >
-        <div className="space-y-3 text-xs text-zinc-300 leading-relaxed">
-          <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800 space-y-1">
-            <div className="font-semibold text-white flex items-center gap-1.5">
-              <CheckCircle className="h-3.5 w-3.5 text-emerald-400" />
-              <span>1. Холодильник та FEFO Інвентар</span>
-            </div>
-            <p className="text-zinc-400 text-[11px]">
-              Сортування за принципом First Expired, First Out; бейджі свіжості (Green / Amber / Red / Expired);
-              атомарне списання кількості з перевіркою версії ETag (xmin) та викликом ConflictResolutionModal при 409.
-            </p>
-          </div>
-
-          <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800 space-y-1">
-            <div className="font-semibold text-white flex items-center gap-1.5">
-              <CheckCircle className="h-3.5 w-3.5 text-amber-400" />
-              <span>2. Трекер макронутрієнтів (КБЖВ)</span>
-            </div>
-            <p className="text-zinc-400 text-[11px]">
-              Концентричне макро-кільце MacroProgressRing, перерахунок залишку денного бюджету калорій,
-              налаштування цілей КБЖВ, форма логування прийомів їжі із захистом Idempotency-Key.
-            </p>
-          </div>
-
-          <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800 space-y-1">
-            <div className="font-semibold text-white flex items-center gap-1.5">
-              <CheckCircle className="h-3.5 w-3.5 text-emerald-400" />
-              <span>3. Розумні рецепти & 1-Click Cook</span>
-            </div>
-            <p className="text-zinc-400 text-[11px]">
-              Скоринг рецептів на основі продуктів, що спливають; транзакційне списання інгредієнтів за FEFO
-              з одночасним логуванням макросів; реакція 422 з модальним вікном додавання відсутніх товарів до списку.
-            </p>
-          </div>
-
-          <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800 space-y-1">
-            <div className="font-semibold text-white flex items-center gap-1.5">
-              <CheckCircle className="h-3.5 w-3.5 text-sky-400" />
-              <span>4. Спільний список покупок</span>
-            </div>
-            <p className="text-zinc-400 text-[11px]">
-              Надійне збереження у базі даних PostgreSQL через .NET EF Core; миттєва синхронізація
-              спільних покупок сім&apos;ї через POST /shopping-list/sync.
-            </p>
-          </div>
-        </div>
-      </Modal>
 
       {/* Household Management & Invites Modal */}
       <HouseholdModal

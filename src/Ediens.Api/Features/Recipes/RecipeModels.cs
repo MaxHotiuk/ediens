@@ -107,7 +107,8 @@ public record RecipeSummaryDto(
     [property: JsonPropertyName("carbs")] decimal Carbs,
     [property: JsonPropertyName("ingredients")] List<RecipeIngredientDto> Ingredients,
     [property: JsonPropertyName("createdAt")] DateTime CreatedAt,
-    [property: JsonPropertyName("updatedAt")] DateTime UpdatedAt
+    [property: JsonPropertyName("updatedAt")] DateTime UpdatedAt,
+    [property: JsonPropertyName("expiringIngredientsCount")] int ExpiringIngredientsCount = 0
 );
 
 public record CreatePlannedRecipeRequest(
@@ -139,4 +140,17 @@ public record PlannedRecipeDto(
     [property: JsonPropertyName("ingredients")] List<RecipeIngredientDto> Ingredients,
     [property: JsonPropertyName("createdAt")] DateTime CreatedAt,
     [property: JsonPropertyName("updatedAt")] DateTime UpdatedAt
+);
+
+public record ConsumePlannedRecipeRequest(
+    [property: JsonPropertyName("servings")] int? Servings = null,
+    [property: JsonPropertyName("mealType")] string? MealType = null
+);
+
+public record ConsumePlannedRecipeResponse(
+    [property: JsonPropertyName("recipeId")] Guid RecipeId,
+    [property: JsonPropertyName("servingsConsumed")] int ServingsConsumed,
+    [property: JsonPropertyName("remainingPlannedServings")] int RemainingPlannedServings,
+    [property: JsonPropertyName("mealType")] string MealType,
+    [property: JsonPropertyName("loggedMacros")] MacroBudgetValues LoggedMacros
 );

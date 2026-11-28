@@ -3,6 +3,7 @@ using Ediens.Api.Data;
 using Ediens.Api.Entities;
 using Ediens.Api.Features.Common;
 using Ediens.Api.Features.Meals;
+using Ediens.Api.Features.ShoppingList;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -187,133 +188,76 @@ public static class RecipeEndpoints
                     householdId: request.HouseholdId);
             }
 
-            // Перевіряємо наявність усіх інгредієнтів в інвентарі домогосподарства
-            var missingList = new List<MissingIngredientItem>();
-            var requiredPerProduct = new Dictionary<Guid, (decimal required, string unit, string name, Product product)>();
+            var (cookError, response) = await TryCookRecipeAsync(
+                db, recipe, request.HouseholdId, userId, request.Servings, request.MealType, context.Request.Path, ct);
 
-            foreach (var ing in recipe.Ingredients)
+            if (cookError != null)
             {
-                decimal totalRequired = ing.Quantity * request.Servings;
-                requiredPerProduct[ing.ProductId] = (totalRequired, ing.Unit, ing.Product.Name, ing.Product);
-
-                var availableInInventory = await db.InventoryItems
-                    .Where(i => i.HouseholdId == request.HouseholdId && i.ProductId == ing.ProductId && i.Quantity > 0)
-                    .SumAsync(i => i.Quantity, ct);
-
-                if (availableInInventory < totalRequired)
-                {
-                    missingList.Add(new MissingIngredientItem
-                    {
-                        ProductId = ing.ProductId,
-                        ProductName = ing.Product.Name,
-                        RequiredQuantity = totalRequired,
-                        AvailableQuantity = availableInInventory,
-                        Unit = ing.Unit,
-                        Shortfall = totalRequired - availableInInventory
-                    });
-                }
+                return cookError;
             }
 
-            // Інваріант: Якщо бодай одного інгредієнта недостатньо — 422 Unprocessable Entity
-            if (missingList.Count > 0)
-            {
-                return EdiensResults.InsufficientInventory(
-                    context.Request.Path,
-                    $"Cannot cook recipe '{recipe.Title}' for {request.Servings} servings: missing {string.Join(", ", missingList.Select(m => $"{m.Shortfall}{m.Unit} {m.ProductName}"))}.",
-                    recipe.Id,
-                    request.Servings,
-                    missingList);
-            }
-
-            // Атомарне списання за принципом FEFO (найстаріші партії списуються першими)
-            var deductedBatches = new List<CookedBatchDeduction>();
-
-            foreach (var (productId, (requiredQty, unit, name, product)) in requiredPerProduct)
-            {
-                decimal remainingToDeduct = requiredQty;
-
-                var batches = await db.InventoryItems
-                    .Where(i => i.HouseholdId == request.HouseholdId && i.ProductId == productId && i.Quantity > 0)
-                    .OrderBy(i => i.ExpiresAt)
-                    .ThenBy(i => i.CreatedAt)
-                    .ToListAsync(ct);
-
-                foreach (var batch in batches)
-                {
-                    if (remainingToDeduct <= 0) break;
-
-                    decimal deduct = Math.Min(batch.Quantity, remainingToDeduct);
-                    batch.Quantity -= deduct;
-                    batch.UpdatedAt = DateTime.UtcNow;
-                    batch.Version += 1;
-                    remainingToDeduct -= deduct;
-
-                    deductedBatches.Add(new CookedBatchDeduction(
-                        BatchId: batch.Id,
-                        ProductName: name,
-                        DeductedQuantity: deduct,
-                        RemainingQuantity: batch.Quantity,
-                        Unit: batch.Unit
-                    ));
-                }
-            }
-
-            // Створення запису прийому їжі в журналі MealLog
-            decimal mealCalories = Math.Round(recipe.TotalCalories * request.Servings, 1);
-            decimal mealProtein = Math.Round(recipe.TotalProtein * request.Servings, 1);
-            decimal mealFat = Math.Round(recipe.TotalFat * request.Servings, 1);
-            decimal mealCarbs = Math.Round(recipe.TotalCarbs * request.Servings, 1);
-
-            var mealLogId = Guid.NewGuid();
-            var mealLog = new MealLog
-            {
-                Id = mealLogId,
-                UserId = userId,
-                MealType = request.MealType,
-                LoggedAt = DateTime.UtcNow,
-                Calories = mealCalories,
-                Protein = mealProtein,
-                Fat = mealFat,
-                Carbs = mealCarbs,
-                CreatedAt = DateTime.UtcNow
-            };
-
-            foreach (var (productId, (requiredQty, unit, name, product)) in requiredPerProduct)
-            {
-                decimal ratio = unit.Equals("pcs", StringComparison.OrdinalIgnoreCase)
-                    ? requiredQty
-                    : requiredQty / 100.0m;
-
-                mealLog.Items.Add(new MealLogItem
-                {
-                    Id = Guid.NewGuid(),
-                    MealLogId = mealLogId,
-                    ProductId = productId,
-                    Quantity = requiredQty,
-                    Unit = unit,
-                    Calories = Math.Round(product.CaloriesPer100g * ratio, 1),
-                    Protein = Math.Round(product.ProteinPer100g * ratio, 1),
-                    Fat = Math.Round(product.FatPer100g * ratio, 1),
-                    Carbs = Math.Round(product.CarbsPer100g * ratio, 1)
-                });
-            }
-
-            db.MealLogs.Add(mealLog);
             await db.SaveChangesAsync(ct);
-
-            var response = new CookRecipeResponse(
-                RecipeId: recipe.Id,
-                MealLogId: mealLogId,
-                ServingsCooked: request.Servings,
-                DeductedBatches: deductedBatches,
-                LoggedMacros: new MacroBudgetValues(mealCalories, mealProtein, mealFat, mealCarbs),
-                MealType: request.MealType
-            );
 
             return Results.Ok(response);
         })
         .WithName("CookRecipe")
         .WithSummary("Атомарне приготування страви (1-Click Cook: FEFO списання + MealLog)");
+
+        // 3. GET /api/v1/recipes/{id}
+        group.MapGet("/{id:guid}", async (
+            Guid id,
+            Guid? householdId,
+            HttpContext context,
+            EdiensDbContext db,
+            CancellationToken ct) =>
+        {
+            var userId = UserContext.GetCurrentUserId(context);
+
+            var recipe = await db.Recipes
+                .Include(r => r.Ingredients)
+                .ThenInclude(i => i.Product)
+                .FirstOrDefaultAsync(r => r.Id == id, ct);
+
+            if (recipe == null)
+            {
+                return EdiensResults.NotFound(
+                    context.Request.Path,
+                    $"Recipe '{id}' could not be found.",
+                    resourceType: "Recipe",
+                    resourceId: id.ToString());
+            }
+
+            if (recipe.HouseholdId.HasValue &&
+                !await HouseholdAccessValidator.IsMemberAsync(db, recipe.HouseholdId.Value, userId, ct))
+            {
+                return EdiensResults.Forbidden(
+                    context.Request.Path,
+                    $"The authenticated user is not a registered member of household '{recipe.HouseholdId.Value}'.",
+                    householdId: recipe.HouseholdId.Value);
+            }
+
+            if (householdId.HasValue &&
+                !await HouseholdAccessValidator.IsMemberAsync(db, householdId.Value, userId, ct))
+            {
+                return EdiensResults.Forbidden(
+                    context.Request.Path,
+                    $"The authenticated user is not a registered member of household '{householdId.Value}'.",
+                    householdId: householdId.Value);
+            }
+
+            List<InventoryItem>? inventoryItems = null;
+            if (householdId.HasValue)
+            {
+                inventoryItems = await db.InventoryItems
+                    .Include(i => i.Product)
+                    .Where(i => i.HouseholdId == householdId.Value && i.Quantity > 0)
+                    .ToListAsync(ct);
+            }
+
+            return Results.Ok(ToSummaryDto(recipe, inventoryItems));
+        })
+        .WithName("GetRecipeById")
+        .WithSummary("Отримати деталі рецепту за ідентифікатором");
 
         // 3. GET /api/v1/recipes
         group.MapGet("", async (
@@ -624,6 +568,7 @@ public static class RecipeEndpoints
                 existing.UpdatedAt = now;
 
                 await db.SaveChangesAsync(ct);
+                await ShoppingListEndpoints.SyncFromPlannedInternalAsync(db, id, userId, ct);
                 return Results.Ok(ToPlannedRecipeDto(existing, inventoryItems));
             }
 
@@ -642,6 +587,7 @@ public static class RecipeEndpoints
 
             db.PlannedRecipes.Add(planned);
             await db.SaveChangesAsync(ct);
+            await ShoppingListEndpoints.SyncFromPlannedInternalAsync(db, id, userId, ct);
 
             return Results.Created(
                 $"/api/v1/households/{id}/planned-recipes/{planned.Id}",
@@ -698,6 +644,7 @@ public static class RecipeEndpoints
             planned.UpdatedAt = DateTime.UtcNow;
 
             await db.SaveChangesAsync(ct);
+            await ShoppingListEndpoints.SyncFromPlannedInternalAsync(db, id, userId, ct);
 
             var inventoryItems = await db.InventoryItems
                 .Include(i => i.Product)
@@ -746,7 +693,249 @@ public static class RecipeEndpoints
         .WithName("DeletePlannedRecipe")
         .WithSummary("Видалити запланований рецепт");
 
+        plannedGroup.MapDelete("", async (
+            Guid id,
+            HttpContext context,
+            EdiensDbContext db,
+            CancellationToken ct) =>
+        {
+            var userId = UserContext.GetCurrentUserId(context);
+
+            if (!await HouseholdAccessValidator.IsMemberAsync(db, id, userId, ct))
+            {
+                return EdiensResults.Forbidden(
+                    context.Request.Path,
+                    $"The authenticated user is not a registered member of household '{id}'.",
+                    householdId: id);
+            }
+
+            var planned = await db.PlannedRecipes
+                .Where(p => p.HouseholdId == id)
+                .ToListAsync(ct);
+
+            if (planned.Count > 0)
+            {
+                db.PlannedRecipes.RemoveRange(planned);
+                await db.SaveChangesAsync(ct);
+            }
+
+            return Results.NoContent();
+        })
+        .WithName("ClearPlannedRecipes")
+        .WithSummary("Очистити всі заплановані рецепти домогосподарства без списання запасів");
+
+        plannedGroup.MapPost("/{plannedId:guid}/consume", async (
+            Guid id,
+            Guid plannedId,
+            ConsumePlannedRecipeRequest? request,
+            HttpContext context,
+            EdiensDbContext db,
+            CancellationToken ct) =>
+        {
+            var userId = UserContext.GetCurrentUserId(context);
+
+            if (!await HouseholdAccessValidator.IsMemberAsync(db, id, userId, ct))
+            {
+                return EdiensResults.Forbidden(
+                    context.Request.Path,
+                    $"The authenticated user is not a registered member of household '{id}'.",
+                    householdId: id);
+            }
+
+            var planned = await db.PlannedRecipes
+                .Include(p => p.Recipe)
+                .ThenInclude(r => r.Ingredients)
+                .ThenInclude(i => i.Product)
+                .FirstOrDefaultAsync(p => p.Id == plannedId && p.HouseholdId == id, ct);
+
+            if (planned == null)
+            {
+                return EdiensResults.NotFound(
+                    context.Request.Path,
+                    $"Planned recipe '{plannedId}' could not be found.",
+                    resourceType: "PlannedRecipe",
+                    resourceId: plannedId.ToString());
+            }
+
+            int servingsToConsume = request?.Servings ?? planned.Servings;
+            if (servingsToConsume < 1 || servingsToConsume > planned.Servings)
+            {
+                return EdiensResults.ValidationProblem(
+                    context.Request.Path,
+                    errors: new Dictionary<string, string[]>
+                    {
+                        ["servings"] = new[] { $"Servings must be between 1 and {planned.Servings}." }
+                    });
+            }
+
+            string mealType = string.IsNullOrWhiteSpace(request?.MealType)
+                ? "Dinner"
+                : request.MealType.Trim();
+
+            var (cookError, cookResponse) = await TryCookRecipeAsync(
+                db, planned.Recipe, id, userId, servingsToConsume, mealType, context.Request.Path, ct);
+
+            if (cookError != null)
+            {
+                return cookError;
+            }
+
+            int remainingPlannedServings = Math.Max(0, planned.Servings - servingsToConsume);
+            if (servingsToConsume >= planned.Servings)
+            {
+                db.PlannedRecipes.Remove(planned);
+            }
+            else
+            {
+                planned.Servings = remainingPlannedServings;
+                planned.UpdatedAt = DateTime.UtcNow;
+            }
+
+            await db.SaveChangesAsync(ct);
+
+            return Results.Ok(new ConsumePlannedRecipeResponse(
+                RecipeId: planned.RecipeId,
+                ServingsConsumed: servingsToConsume,
+                RemainingPlannedServings: remainingPlannedServings,
+                MealType: mealType,
+                LoggedMacros: cookResponse!.LoggedMacros));
+        })
+        .WithName("ConsumePlannedRecipe")
+        .WithSummary("Приготувати та списати порції запланованого рецепту за принципом FEFO");
+
         return endpoints;
+    }
+
+    private static async Task<(IResult? ErrorResult, CookRecipeResponse? Response)> TryCookRecipeAsync(
+        EdiensDbContext db,
+        Recipe recipe,
+        Guid householdId,
+        Guid userId,
+        int servings,
+        string mealType,
+        PathString requestPath,
+        CancellationToken ct)
+    {
+        var missingList = new List<MissingIngredientItem>();
+        var requiredPerProduct = new Dictionary<Guid, (decimal required, string unit, string name, Product product)>();
+
+        foreach (var ing in recipe.Ingredients)
+        {
+            decimal totalRequired = ing.Quantity * servings;
+            requiredPerProduct[ing.ProductId] = (totalRequired, ing.Unit, ing.Product.Name, ing.Product);
+
+            var availableInInventory = await db.InventoryItems
+                .Where(i => i.HouseholdId == householdId && i.ProductId == ing.ProductId && i.Quantity > 0)
+                .SumAsync(i => i.Quantity, ct);
+
+            if (availableInInventory < totalRequired)
+            {
+                missingList.Add(new MissingIngredientItem
+                {
+                    ProductId = ing.ProductId,
+                    ProductName = ing.Product.Name,
+                    RequiredQuantity = totalRequired,
+                    AvailableQuantity = availableInInventory,
+                    Unit = ing.Unit,
+                    Shortfall = totalRequired - availableInInventory
+                });
+            }
+        }
+
+        if (missingList.Count > 0)
+        {
+            return (
+                EdiensResults.InsufficientInventory(
+                    requestPath,
+                    $"Cannot cook recipe '{recipe.Title}' for {servings} servings: missing {string.Join(", ", missingList.Select(m => $"{m.Shortfall}{m.Unit} {m.ProductName}"))}.",
+                    recipe.Id,
+                    servings,
+                    missingList),
+                null);
+        }
+
+        var deductedBatches = new List<CookedBatchDeduction>();
+
+        foreach (var (productId, (requiredQty, unit, name, _)) in requiredPerProduct)
+        {
+            decimal remainingToDeduct = requiredQty;
+
+            var batches = await db.InventoryItems
+                .Where(i => i.HouseholdId == householdId && i.ProductId == productId && i.Quantity > 0)
+                .OrderBy(i => i.ExpiresAt)
+                .ThenBy(i => i.CreatedAt)
+                .ToListAsync(ct);
+
+            foreach (var batch in batches)
+            {
+                if (remainingToDeduct <= 0) break;
+
+                decimal deduct = Math.Min(batch.Quantity, remainingToDeduct);
+                batch.Quantity -= deduct;
+                batch.UpdatedAt = DateTime.UtcNow;
+                batch.Version += 1;
+                remainingToDeduct -= deduct;
+
+                deductedBatches.Add(new CookedBatchDeduction(
+                    BatchId: batch.Id,
+                    ProductName: name,
+                    DeductedQuantity: deduct,
+                    RemainingQuantity: batch.Quantity,
+                    Unit: batch.Unit
+                ));
+            }
+        }
+
+        decimal mealCalories = Math.Round(recipe.TotalCalories * servings, 1);
+        decimal mealProtein = Math.Round(recipe.TotalProtein * servings, 1);
+        decimal mealFat = Math.Round(recipe.TotalFat * servings, 1);
+        decimal mealCarbs = Math.Round(recipe.TotalCarbs * servings, 1);
+
+        var mealLogId = Guid.NewGuid();
+        var mealLog = new MealLog
+        {
+            Id = mealLogId,
+            UserId = userId,
+            MealType = mealType,
+            LoggedAt = DateTime.UtcNow,
+            Calories = mealCalories,
+            Protein = mealProtein,
+            Fat = mealFat,
+            Carbs = mealCarbs,
+            CreatedAt = DateTime.UtcNow
+        };
+
+        foreach (var (productId, (requiredQty, unit, _, product)) in requiredPerProduct)
+        {
+            decimal ratio = unit.Equals("pcs", StringComparison.OrdinalIgnoreCase)
+                ? requiredQty
+                : requiredQty / 100.0m;
+
+            mealLog.Items.Add(new MealLogItem
+            {
+                Id = Guid.NewGuid(),
+                MealLogId = mealLogId,
+                ProductId = productId,
+                Quantity = requiredQty,
+                Unit = unit,
+                Calories = Math.Round(product.CaloriesPer100g * ratio, 1),
+                Protein = Math.Round(product.ProteinPer100g * ratio, 1),
+                Fat = Math.Round(product.FatPer100g * ratio, 1),
+                Carbs = Math.Round(product.CarbsPer100g * ratio, 1)
+            });
+        }
+
+        db.MealLogs.Add(mealLog);
+
+        return (
+            null,
+            new CookRecipeResponse(
+                RecipeId: recipe.Id,
+                MealLogId: mealLogId,
+                ServingsCooked: servings,
+                DeductedBatches: deductedBatches,
+                LoggedMacros: new MacroBudgetValues(mealCalories, mealProtein, mealFat, mealCarbs),
+                MealType: mealType));
     }
 
     private static Dictionary<string, string[]> ValidateRecipeRequest(CreateOrUpdateRecipeRequest request)
@@ -858,16 +1047,48 @@ public static class RecipeEndpoints
             Math.Round(totalCarbs, 1));
     }
 
-    private static RecipeSummaryDto ToSummaryDto(Recipe recipe)
+    private static RecipeSummaryDto ToSummaryDto(Recipe recipe) =>
+        ToSummaryDto(recipe, null);
+
+    private static RecipeSummaryDto ToSummaryDto(Recipe recipe, List<InventoryItem>? inventoryItems)
     {
+        var now = DateTime.UtcNow;
+        int expiringCount = 0;
+
         var ingredients = recipe.Ingredients
-            .Select(i => new RecipeIngredientDto(
-                ProductId: i.ProductId,
-                ProductName: i.Product?.Name ?? "Інгредієнт",
-                Quantity: i.Quantity,
-                Unit: i.Unit,
-                IsAvailable: false,
-                AvailableQuantity: 0m))
+            .Select(i =>
+            {
+                if (inventoryItems == null)
+                {
+                    return new RecipeIngredientDto(
+                        ProductId: i.ProductId,
+                        ProductName: i.Product?.Name ?? "Інгредієнт",
+                        Quantity: i.Quantity,
+                        Unit: i.Unit,
+                        IsAvailable: false,
+                        AvailableQuantity: 0m);
+                }
+
+                var matchingBatches = inventoryItems
+                    .Where(inv => inv.ProductId == i.ProductId ||
+                                  (inv.Product != null && i.Product != null &&
+                                   string.Equals(inv.Product.Name, i.Product.Name, StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+
+                var availableQty = matchingBatches.Sum(b => b.Quantity);
+                if (matchingBatches.Any(b => (b.ExpiresAt - now).TotalHours <= 72))
+                {
+                    expiringCount++;
+                }
+
+                return new RecipeIngredientDto(
+                    ProductId: i.ProductId,
+                    ProductName: i.Product?.Name ?? "Інгредієнт",
+                    Quantity: i.Quantity,
+                    Unit: i.Unit,
+                    IsAvailable: availableQty >= i.Quantity,
+                    AvailableQuantity: availableQty);
+            })
             .ToList();
 
         return new RecipeSummaryDto(
@@ -882,7 +1103,8 @@ public static class RecipeEndpoints
             Carbs: recipe.TotalCarbs,
             Ingredients: ingredients,
             CreatedAt: recipe.CreatedAt,
-            UpdatedAt: recipe.UpdatedAt);
+            UpdatedAt: recipe.UpdatedAt,
+            ExpiringIngredientsCount: expiringCount);
     }
 
     private static PlannedRecipeDto ToPlannedRecipeDto(PlannedRecipe planned, List<InventoryItem> inventoryItems)
