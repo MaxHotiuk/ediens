@@ -148,6 +148,25 @@ export interface MacroProgress {
   carbs: { current: number; target: number; remaining: number };
 }
 
+export interface ProductCatalogItem {
+  id: string;
+  name: string;
+  barcode?: string;
+  brand?: string;
+  caloriesPer100g: number;
+  proteinPer100g: number;
+  fatPer100g: number;
+  carbsPer100g: number;
+}
+
+export interface CreateProductRequest {
+  name: string;
+  caloriesPer100g: number;
+  proteinPer100g: number;
+  fatPer100g: number;
+  carbsPer100g: number;
+}
+
 export interface RecipeIngredient {
   productId: string;
   productName: string;
@@ -159,7 +178,6 @@ export interface RecipeIngredient {
 export interface Recipe {
   id: string;
   title: string;
-  description: string;
   instructions: string;
   totalCalories: number;
   totalProtein: number;

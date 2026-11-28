@@ -15,7 +15,6 @@ public record RecipeIngredientDto(
 public record RecipeRecommendationItem(
     [property: JsonPropertyName("recipeId")] Guid RecipeId,
     [property: JsonPropertyName("title")] string Title,
-    [property: JsonPropertyName("description")] string Description,
     [property: JsonPropertyName("instructions")] string Instructions,
     [property: JsonPropertyName("prepTimeMinutes")] int PrepTimeMinutes,
     [property: JsonPropertyName("calories")] decimal Calories,
@@ -87,21 +86,19 @@ public record RecipeIngredientRequest(
 public record CreateOrUpdateRecipeRequest(
     [property: JsonPropertyName("householdId")] Guid? HouseholdId,
     [property: JsonPropertyName("title")] string Title,
-    [property: JsonPropertyName("description")] string? Description,
-    [property: JsonPropertyName("instructions")] string? Instructions,
-    [property: JsonPropertyName("prepTimeMinutes")] int PrepTimeMinutes,
-    [property: JsonPropertyName("calories")] decimal? Calories,
-    [property: JsonPropertyName("protein")] decimal? Protein,
-    [property: JsonPropertyName("fat")] decimal? Fat,
-    [property: JsonPropertyName("carbs")] decimal? Carbs,
-    [property: JsonPropertyName("ingredients")] List<RecipeIngredientRequest> Ingredients
+    [property: JsonPropertyName("instructions")] string? Instructions = null,
+    [property: JsonPropertyName("prepTimeMinutes")] int? PrepTimeMinutes = null,
+    [property: JsonPropertyName("calories")] decimal? Calories = null,
+    [property: JsonPropertyName("protein")] decimal? Protein = null,
+    [property: JsonPropertyName("fat")] decimal? Fat = null,
+    [property: JsonPropertyName("carbs")] decimal? Carbs = null,
+    [property: JsonPropertyName("ingredients")] List<RecipeIngredientRequest>? Ingredients = null
 );
 
 public record RecipeSummaryDto(
     [property: JsonPropertyName("id")] Guid Id,
     [property: JsonPropertyName("householdId")] Guid? HouseholdId,
     [property: JsonPropertyName("title")] string Title,
-    [property: JsonPropertyName("description")] string Description,
     [property: JsonPropertyName("instructions")] string Instructions,
     [property: JsonPropertyName("prepTimeMinutes")] int PrepTimeMinutes,
     [property: JsonPropertyName("calories")] decimal Calories,
@@ -131,7 +128,6 @@ public record PlannedRecipeDto(
     [property: JsonPropertyName("householdId")] Guid HouseholdId,
     [property: JsonPropertyName("recipeId")] Guid RecipeId,
     [property: JsonPropertyName("recipeTitle")] string RecipeTitle,
-    [property: JsonPropertyName("description")] string Description,
     [property: JsonPropertyName("prepTimeMinutes")] int PrepTimeMinutes,
     [property: JsonPropertyName("calories")] decimal Calories,
     [property: JsonPropertyName("protein")] decimal Protein,

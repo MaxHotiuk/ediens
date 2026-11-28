@@ -7,9 +7,7 @@ import {
   generateUuid,
 } from '../../api/client';
 import {
-  getSmartShoppingList,
   syncFromPlanned,
-  SmartShoppingItem,
 } from '../../api/recipesAndPlanning';
 import { ShoppingItemRow } from './ShoppingItemRow';
 import { TransferReviewModal } from './TransferReviewModal';
@@ -26,7 +24,6 @@ import {
   Database,
   PackageCheck,
   X,
-  Layers,
   CalendarCheck,
 } from 'lucide-react';
 
@@ -36,7 +33,6 @@ export interface ShoppingListViewProps {
 
 export function ShoppingListView({ onShowToast }: ShoppingListViewProps) {
   const [items, setItems] = useState<ShoppingListItem[]>([]);
-  const [smartItems, setSmartItems] = useState<SmartShoppingItem[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [isSyncingPlanned, setIsSyncingPlanned] = useState(false);
@@ -60,18 +56,8 @@ export function ShoppingListView({ onShowToast }: ShoppingListViewProps) {
     setIsLoading(true);
     const hid = getActiveHouseholdId();
     try {
-      const [serverItems, smartRes] = await Promise.allSettled([
-        ediensApi.shoppingList.getItems(hid),
-        getSmartShoppingList(hid),
-      ]);
-      if (serverItems.status === 'fulfilled') {
-        setItems(serverItems.value);
-      } else {
-        throw serverItems.reason;
-      }
-      if (smartRes.status === 'fulfilled') {
-        setSmartItems(smartRes.value.items || []);
-      }
+      const serverItems = await ediensApi.shoppingList.getItems(hid);
+      setItems(serverItems);
     } catch (err: unknown) {
       const msg = err instanceof EdiensApiError ? (err.problem?.detail || err.message) : 'Не вдалося завантажити список покупок із сервера';
       onShowToast('Помилка завантаження', msg, 'error');
@@ -149,7 +135,6 @@ export function ShoppingListView({ onShowToast }: ShoppingListViewProps) {
         clientChanges: [change],
       });
       setItems(res);
-      getSmartShoppingList(hid).then((s) => setSmartItems(s.items || [])).catch(() => {});
       onShowToast(
         existingMatch ? 'Кількість обʼєднано' : 'Товар додано',
         `«${change.productName}» (${change.quantity} ${newUnit}) збережено у базі даних PostgreSQL.`,
@@ -184,7 +169,6 @@ export function ShoppingListView({ onShowToast }: ShoppingListViewProps) {
         ],
       });
       setItems(res);
-      getSmartShoppingList(hid).then((s) => setSmartItems(s.items || [])).catch(() => {});
 
       if (updatedStatus) {
         setJustPurchasedItem({
@@ -277,7 +261,6 @@ export function ShoppingListView({ onShowToast }: ShoppingListViewProps) {
       if (justPurchasedItem?.id === id) {
         setJustPurchasedItem(null);
       }
-      getSmartShoppingList(hid).then((s) => setSmartItems(s.items || [])).catch(() => {});
       onShowToast('Товар видалено', 'Позицію видалено з бази даних PostgreSQL.', 'info');
     } catch (err: unknown) {
       const msg = err instanceof EdiensApiError ? (err.problem?.detail || err.message) : 'Помилка видалення';
@@ -292,7 +275,6 @@ export function ShoppingListView({ onShowToast }: ShoppingListViewProps) {
       await ediensApi.shoppingList.clearPurchased(hid);
       setItems((prev) => prev.filter((i) => !i.isPurchased));
       setJustPurchasedItem(null);
-      getSmartShoppingList(hid).then((s) => setSmartItems(s.items || [])).catch(() => {});
       onShowToast('Очищено', 'Всі придбані товари видалено з бази даних PostgreSQL.', 'info');
     } catch (err: unknown) {
       const msg = err instanceof EdiensApiError ? (err.problem?.detail || err.message) : 'Помилка очищення';
@@ -356,85 +338,6 @@ export function ShoppingListView({ onShowToast }: ShoppingListViewProps) {
           </Button>
         </div>
       </div>
-
-      {/* Smart Stacked Shopping Summary */}
-      <Card className="border-zinc-800/80 bg-zinc-950/70">
-        <CardContent className="p-4 space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Layers className="h-4 w-4 text-sky-400" />
-              <h2 className="text-sm font-semibold text-zinc-100">
-                Розумний список покупок (Заплановані страви + Вручну − Холодильник)
-              </h2>
-            </div>
-            <Badge variant="outline" className="text-[11px] font-mono self-start sm:self-auto">
-              Позицій: {smartItems.length}
-            </Badge>
-          </div>
-
-          {smartItems.length === 0 ? (
-            <p className="text-xs text-zinc-500">
-              Немає розрахованих позицій. Заплануйте рецепти на Головній або додайте товари вручну нижче.
-            </p>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-              {smartItems.map((sItem, idx) => {
-                const recipes = sItem.recipeNames || sItem.recipes || [];
-                return (
-                  <div
-                    key={`${sItem.productName}-${sItem.unit}-${idx}`}
-                    className="p-3 rounded-xl border border-zinc-800/90 bg-zinc-900/40 space-y-2"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-semibold text-zinc-100">
-                        {sItem.productName}
-                      </span>
-                      <span className="text-xs font-mono font-bold text-emerald-300 bg-emerald-950/50 border border-emerald-800/60 px-2 py-0.5 rounded">
-                        Разом купити: {sItem.totalToBuyQuantity} {sItem.unit}
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-3 gap-1.5 text-[11px] font-mono text-zinc-400">
-                      <div className="bg-zinc-950/70 px-2 py-1 rounded border border-zinc-800/70">
-                        <div className="text-[10px] text-zinc-500">Потрібно для страв</div>
-                        <div className="text-zinc-200 font-medium">
-                          {sItem.plannedQuantity} {sItem.unit}
-                        </div>
-                      </div>
-                      <div className="bg-zinc-950/70 px-2 py-1 rounded border border-zinc-800/70">
-                        <div className="text-[10px] text-zinc-500">В холодильнику</div>
-                        <div className="text-sky-300 font-medium">
-                          {sItem.inFridgeQuantity} {sItem.unit}
-                        </div>
-                      </div>
-                      <div className="bg-zinc-950/70 px-2 py-1 rounded border border-zinc-800/70">
-                        <div className="text-[10px] text-zinc-500">Вручну</div>
-                        <div className="text-amber-300 font-medium">
-                          {sItem.manualQuantity} {sItem.unit}
-                        </div>
-                      </div>
-                    </div>
-
-                    {recipes.length > 0 && (
-                      <div className="flex flex-wrap gap-1 pt-0.5">
-                        {recipes.map((rName, rIdx) => (
-                          <Badge
-                            key={rIdx}
-                            variant="outline"
-                            className="text-[10px] text-zinc-300 border-zinc-700 bg-zinc-950"
-                          >
-                            {rName}
-                          </Badge>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </CardContent>
-      </Card>
 
       {/* Quick Add Bar */}
       <Card className="border-zinc-800/80 bg-zinc-950/70">

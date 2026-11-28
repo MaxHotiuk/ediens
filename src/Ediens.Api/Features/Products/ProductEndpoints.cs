@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using Ediens.Api.Common.Errors;
 using Ediens.Api.Data;
+using Ediens.Api.Entities;
 using Ediens.Api.Middleware;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -126,6 +127,97 @@ public static partial class ProductEndpoints
         .RequireRateLimiting(RateLimiterExtensions.BarcodePolicyName)
         .WithName("GetProductByBarcode")
         .WithSummary("Пошук назви та КБЖВ продукту за штрих-кодом EAN-13");
+
+        group.MapPost("", async (
+            CreateProductRequest request,
+            HttpContext context,
+            EdiensDbContext db,
+            CancellationToken ct) =>
+        {
+            var errors = new Dictionary<string, string[]>();
+            if (string.IsNullOrWhiteSpace(request.Name))
+            {
+                errors["name"] = new[] { "Product name is required and cannot be empty." };
+            }
+            if (request.CaloriesPer100g < 0)
+            {
+                errors["caloriesPer100g"] = new[] { "CaloriesPer100g cannot be negative." };
+            }
+            if (request.ProteinPer100g < 0)
+            {
+                errors["proteinPer100g"] = new[] { "ProteinPer100g cannot be negative." };
+            }
+            if (request.FatPer100g < 0)
+            {
+                errors["fatPer100g"] = new[] { "FatPer100g cannot be negative." };
+            }
+            if (request.CarbsPer100g < 0)
+            {
+                errors["carbsPer100g"] = new[] { "CarbsPer100g cannot be negative." };
+            }
+
+            if (errors.Count > 0)
+            {
+                return EdiensResults.ValidationProblem(context.Request.Path, errors: errors);
+            }
+
+            var cleanName = request.Name.Trim();
+            var existing = await db.Products
+                .AsNoTracking()
+                .FirstOrDefaultAsync(p => p.Name.ToLower() == cleanName.ToLower(), ct);
+
+            if (existing != null)
+            {
+                return EdiensResults.ProblemDetails(
+                    StatusCodes.Status409Conflict,
+                    "Product already exists.",
+                    $"A product named '{existing.Name}' already exists.",
+                    ErrorCodes.ValidationFailed,
+                    context.Request.Path,
+                    new
+                    {
+                        existingProduct = new ProductDto(
+                            existing.Id,
+                            existing.Name,
+                            existing.CaloriesPer100g,
+                            existing.ProteinPer100g,
+                            existing.FatPer100g,
+                            existing.CarbsPer100g,
+                            existing.Barcode)
+                    });
+            }
+
+            var now = DateTime.UtcNow;
+            var cleanBarcode = string.IsNullOrWhiteSpace(request.Barcode) ? null : request.Barcode.Trim();
+            var product = new Product
+            {
+                Id = Guid.NewGuid(),
+                Name = cleanName,
+                Barcode = cleanBarcode,
+                CaloriesPer100g = request.CaloriesPer100g,
+                ProteinPer100g = request.ProteinPer100g,
+                FatPer100g = request.FatPer100g,
+                CarbsPer100g = request.CarbsPer100g,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+
+            db.Products.Add(product);
+            await db.SaveChangesAsync(ct);
+
+            var dto = new ProductDto(
+                product.Id,
+                product.Name,
+                product.CaloriesPer100g,
+                product.ProteinPer100g,
+                product.FatPer100g,
+                product.CarbsPer100g,
+                product.Barcode);
+
+            return Results.Created($"/api/v1/products/{product.Id}", dto);
+        })
+        .WithName("CreateProduct")
+        .WithSummary("Створити новий продукт у каталозі");
 
         return endpoints;
     }

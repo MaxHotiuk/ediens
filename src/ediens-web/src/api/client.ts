@@ -18,6 +18,8 @@ import {
   MealLog,
   StorageLocation,
   FreshnessStatus,
+  ProductCatalogItem,
+  CreateProductRequest,
 } from '../types/api';
 
 export interface HouseholdSummary {
@@ -452,25 +454,22 @@ export const ediensApi = {
    * Products & Barcode Lookup
    */
   products: {
-    async search(query: string, limit = 10): Promise<Array<{
-      id: string;
-      name: string;
-      barcode?: string;
-      brand?: string;
-      caloriesPer100g: number;
-      proteinPer100g: number;
-      fatPer100g: number;
-      carbsPer100g: number;
-    }>> {
+    async search(query: string, limit = 10): Promise<ProductCatalogItem[]> {
       if (!query || !query.trim()) return [];
+      const clean = query.trim();
       const res = await axiosInstance.get('/products/search', {
-        params: { query: query.trim(), limit },
+        params: { q: clean, query: clean, limit },
       });
       if (Array.isArray(res.data)) return res.data;
       if (res.data && typeof res.data === 'object' && Array.isArray((res.data as any).products)) {
         return (res.data as any).products;
       }
       return [];
+    },
+
+    async create(payload: CreateProductRequest): Promise<ProductCatalogItem> {
+      const res = await axiosInstance.post<ProductCatalogItem>('/products', payload);
+      return res.data;
     },
 
     async getByBarcode(barcode: string): Promise<{
