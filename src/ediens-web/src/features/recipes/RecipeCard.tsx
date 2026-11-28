@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, MouseEvent, KeyboardEvent } from 'react';
 import { Recipe, MeasurementUnit } from '../../types/api';
 import { Button } from '../../components/ui/Button';
 import { Badge } from '../../components/ui/Badge';
@@ -13,9 +13,9 @@ import {
   UtensilsCrossed,
   Minus,
   Plus,
-  ShoppingCart,
   Users,
   CalendarPlus,
+  CalendarCheck,
   Pencil,
   Trash2,
 } from 'lucide-react';
@@ -36,6 +36,9 @@ export interface RecipeCardProps {
   onAddToPlan?: (recipe: Recipe, servings: number) => Promise<void> | void;
   onEdit?: (recipe: Recipe) => void;
   onDelete?: (recipe: Recipe) => Promise<void> | void;
+  onClick?: (recipe: Recipe) => void;
+  isUrgent?: boolean;
+  isPlanned?: boolean;
 }
 
 export const MEAL_TYPES = [
@@ -48,16 +51,17 @@ export const MEAL_TYPES = [
 export function RecipeCard({
   recipe,
   onCook,
-  onAddShortfall,
   onAddToPlan,
   onEdit,
   onDelete,
+  onClick,
+  isUrgent = false,
+  isPlanned = false,
 }: RecipeCardProps) {
   const [servings, setServings] = useState<number>(1);
   const [mealType, setMealType] = useState<string>('Dinner');
   const [showInstructions, setShowInstructions] = useState(false);
   const [isCooking, setIsCooking] = useState(false);
-  const [isAddingShortfall, setIsAddingShortfall] = useState(false);
   const [isAddingToPlan, setIsAddingToPlan] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
 
@@ -95,7 +99,8 @@ export function RecipeCard({
   const isAllAvailable = missingShortfallItems.length === 0;
   const missingCount = missingShortfallItems.length;
 
-  const handleCookClick = async () => {
+  const handleCookClick = async (e: MouseEvent) => {
+    e.stopPropagation();
     setIsCooking(true);
     try {
       await onCook(recipe, servings, mealType);
@@ -104,17 +109,8 @@ export function RecipeCard({
     }
   };
 
-  const handleBuyShortfallClick = async () => {
-    if (missingShortfallItems.length === 0 || !onAddShortfall) return;
-    setIsAddingShortfall(true);
-    try {
-      await onAddShortfall(missingShortfallItems);
-    } finally {
-      setIsAddingShortfall(false);
-    }
-  };
-
-  const handleAddToPlanClick = async () => {
+  const handleAddToPlanClick = async (e: MouseEvent) => {
+    e.stopPropagation();
     if (!onAddToPlan) return;
     setIsAddingToPlan(true);
     try {
@@ -124,7 +120,8 @@ export function RecipeCard({
     }
   };
 
-  const handleDeleteClick = async () => {
+  const handleDeleteClick = async (e: MouseEvent) => {
+    e.stopPropagation();
     if (!onDelete) return;
     setIsDeleting(true);
     try {
@@ -134,8 +131,30 @@ export function RecipeCard({
     }
   };
 
+  const handleCardKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (!onClick) return;
+    if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault();
+      onClick(recipe);
+    }
+  };
+
+  const showUrgentHighlight = isUrgent && !isPlanned;
+
   return (
-    <div className="group rounded-xl border border-zinc-800 bg-zinc-950/70 p-5 transition-all duration-200 hover:border-zinc-700 hover:bg-zinc-900/40 hover:shadow-xl hover:shadow-black/50 flex flex-col justify-between">
+    <div
+      role={onClick ? 'button' : undefined}
+      tabIndex={onClick ? 0 : undefined}
+      onClick={() => onClick?.(recipe)}
+      onKeyDown={handleCardKeyDown}
+      className={`group rounded-xl border p-5 transition-all duration-200 hover:shadow-xl hover:shadow-black/50 flex flex-col justify-between ${
+        onClick ? 'cursor-pointer' : ''
+      } ${
+        showUrgentHighlight
+          ? 'border-amber-500/60 bg-amber-950/15 ring-1 ring-amber-500/20 hover:border-amber-400/80 hover:bg-amber-950/25'
+          : 'border-zinc-800 bg-zinc-950/70 hover:border-zinc-700 hover:bg-zinc-900/40'
+      }`}
+    >
       <div className="space-y-4">
         {/* Top Badges: Score & Prep Time & Edit/Delete */}
         <div className="flex items-center justify-between gap-2">
@@ -158,7 +177,10 @@ export function RecipeCard({
             {onEdit && (
               <button
                 type="button"
-                onClick={() => onEdit(recipe)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onEdit(recipe);
+                }}
                 title="Редагувати рецепт"
                 aria-label="Редагувати рецепт"
                 className="p-1 rounded bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-white hover:border-zinc-700 transition-colors"
@@ -182,23 +204,39 @@ export function RecipeCard({
           </div>
         </div>
 
-        {/* Title */}
-        <div>
+        {/* Title & Status Badges */}
+        <div className="space-y-1.5">
           <div className="flex items-start justify-between gap-2">
             <h3 className="font-semibold text-zinc-100 text-base tracking-tight group-hover:text-white">
               {recipe.title}
             </h3>
-            {recipe.expiringStockMatchScore && recipe.expiringStockMatchScore > 90 && (
-              <span className="shrink-0 text-[10px] font-mono font-bold text-amber-300 bg-amber-950/50 border border-amber-800/60 px-1.5 py-0.5 rounded flex items-center gap-1">
-                <Sparkles className="h-2.5 w-2.5 text-amber-400" />
-                FEFO: {recipe.expiringStockMatchScore}%
+            {isPlanned ? (
+              <span className="shrink-0 text-[10px] font-mono font-semibold text-emerald-300 bg-emerald-950/50 border border-emerald-800/60 px-1.5 py-0.5 rounded flex items-center gap-1">
+                <CalendarCheck className="h-2.5 w-2.5 text-emerald-400" />
+                У плані
               </span>
+            ) : showUrgentHighlight ? (
+              <span className="shrink-0 text-[10px] font-mono font-bold text-amber-300 bg-amber-950/60 border border-amber-700/70 px-1.5 py-0.5 rounded flex items-center gap-1">
+                <Sparkles className="h-2.5 w-2.5 text-amber-400" />
+                Терміново: продукти псуються
+              </span>
+            ) : (
+              recipe.expiringStockMatchScore &&
+              recipe.expiringStockMatchScore > 90 && (
+                <span className="shrink-0 text-[10px] font-mono font-bold text-amber-300 bg-amber-950/50 border border-amber-800/60 px-1.5 py-0.5 rounded flex items-center gap-1">
+                  <Sparkles className="h-2.5 w-2.5 text-amber-400" />
+                  FEFO: {recipe.expiringStockMatchScore}%
+                </span>
+              )
             )}
           </div>
         </div>
 
         {/* Servings Stepper & Meal Type Dispatch Row */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-2.5 rounded-lg bg-zinc-900/50 border border-zinc-800/60">
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-2.5 rounded-lg bg-zinc-900/50 border border-zinc-800/60"
+        >
           {/* Servings Stepper (1 to 8 portions) */}
           <div className="flex items-center justify-between sm:justify-start gap-2">
             <div className="flex items-center gap-1.5 text-xs text-zinc-400">
@@ -208,7 +246,10 @@ export function RecipeCard({
             <div className="flex items-center gap-1 bg-zinc-950 rounded-lg border border-zinc-800 p-0.5">
               <button
                 type="button"
-                onClick={() => setServings((s) => Math.max(1, s - 1))}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setServings((s) => Math.max(1, s - 1));
+                }}
                 disabled={servings <= 1}
                 aria-label="Зменшити порції"
                 className="h-6 w-6 rounded flex items-center justify-center text-zinc-300 hover:text-white hover:bg-zinc-800 disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-zinc-300 transition-colors"
@@ -220,7 +261,10 @@ export function RecipeCard({
               </span>
               <button
                 type="button"
-                onClick={() => setServings((s) => Math.min(8, s + 1))}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setServings((s) => Math.min(8, s + 1));
+                }}
                 disabled={servings >= 8}
                 aria-label="Збільшити порції"
                 className="h-6 w-6 rounded flex items-center justify-center text-zinc-300 hover:text-white hover:bg-zinc-800 disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-zinc-300 transition-colors"
@@ -236,7 +280,10 @@ export function RecipeCard({
               <button
                 key={t.value}
                 type="button"
-                onClick={() => setMealType(t.value)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMealType(t.value);
+                }}
                 className={`flex-1 py-1 px-1 rounded font-medium text-center transition-all ${
                   mealType === t.value
                     ? 'bg-zinc-800 text-white shadow-sm border border-zinc-700/80 font-semibold'
@@ -323,7 +370,10 @@ export function RecipeCard({
       <div className="pt-4 mt-4 border-t border-zinc-900 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
         <button
           type="button"
-          onClick={() => setShowInstructions(!showInstructions)}
+          onClick={(e) => {
+            e.stopPropagation();
+            setShowInstructions(!showInstructions);
+          }}
           className="text-xs text-zinc-400 hover:text-zinc-200 flex items-center gap-1 font-medium transition-colors"
         >
           <span>{showInstructions ? 'Сховати рецепт' : 'Інструкція'}</span>
@@ -345,20 +395,6 @@ export function RecipeCard({
               className="text-xs border-emerald-800/60 text-emerald-300 hover:bg-emerald-950/40"
             >
               + У план
-            </Button>
-          )}
-
-          {/* 1-Click Shortfall Purchase Button (when missing ingredients) */}
-          {!isAllAvailable && onAddShortfall && (
-            <Button
-              variant="outline"
-              size="sm"
-              loading={isAddingShortfall}
-              icon={<ShoppingCart className="h-3.5 w-3.5 text-amber-400" />}
-              onClick={handleBuyShortfallClick}
-              className="text-xs border-amber-800/60 text-amber-300 hover:bg-amber-950/40 font-medium"
-            >
-              Купити бракуючі ({missingCount})
             </Button>
           )}
 

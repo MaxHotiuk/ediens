@@ -131,6 +131,28 @@ export async function getRecipes(householdId?: string): Promise<RecipeWithMeta[]
   return unwrapList<RecipeWithMeta>(res.data, ['recipes', 'items', 'recommendations']);
 }
 
+export async function getRecipeById(recipeId: string, householdId?: string): Promise<RecipeWithMeta> {
+  const hid = householdId || getActiveHouseholdId();
+  try {
+    const res = await axiosInstance.get<RecipeWithMeta | { recipe?: RecipeWithMeta }>(
+      `/recipes/${recipeId}`,
+      { params: { householdId: hid } }
+    );
+    const data = res.data as RecipeWithMeta & { recipe?: RecipeWithMeta };
+    if (data && typeof data === 'object' && 'recipe' in data && data.recipe) {
+      return data.recipe;
+    }
+    return data as RecipeWithMeta;
+  } catch {
+    const list = await getRecipes(hid);
+    const found = list.find((r) => r.id === recipeId);
+    if (!found) {
+      throw new Error(`Рецепт з ID ${recipeId} не знайдено`);
+    }
+    return found;
+  }
+}
+
 export async function createRecipe(payload: CreateOrUpdateRecipePayload): Promise<RecipeWithMeta> {
   const hid = payload.householdId || getActiveHouseholdId();
   const res = await axiosInstance.post<RecipeWithMeta>('/recipes', {
@@ -204,9 +226,45 @@ export async function updatePlannedRecipe(
   return res.data;
 }
 
+export interface ConsumePlannedRecipePayload {
+  servings: number;
+  mealType?: string;
+}
+
+export interface ConsumePlannedRecipeResponse {
+  recipeId: string;
+  servingsConsumed: number;
+  remainingPlannedServings: number;
+  mealType: string;
+  loggedMacros?: {
+    calories: number;
+    protein: number;
+    fat: number;
+    carbs: number;
+  };
+}
+
 export async function removePlannedRecipe(plannedId: string, householdId?: string): Promise<void> {
   const hid = householdId || getActiveHouseholdId();
   await axiosInstance.delete(`/households/${hid}/planned-recipes/${plannedId}`);
+}
+
+export async function clearPlannedRecipes(householdId?: string): Promise<void> {
+  const hid = householdId || getActiveHouseholdId();
+  await axiosInstance.delete(`/households/${hid}/planned-recipes`);
+}
+
+export async function consumePlannedRecipe(
+  plannedId: string,
+  payload: ConsumePlannedRecipePayload,
+  householdId?: string
+): Promise<ConsumePlannedRecipeResponse> {
+  const hid = householdId || getActiveHouseholdId();
+  const res = await axiosInstance.post<ConsumePlannedRecipeResponse>(
+    `/households/${hid}/planned-recipes/${plannedId}/consume`,
+    payload
+  );
+  return res.data;
 }
 
 // ============================================================================

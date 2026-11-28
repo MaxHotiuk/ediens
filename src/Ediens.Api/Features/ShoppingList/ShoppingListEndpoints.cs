@@ -544,60 +544,7 @@ public static class ShoppingListEndpoints
                     householdId: id);
             }
 
-            var (_, plannedNeeds) = await BuildPlannedNeedsAsync(db, id, ct);
-
-            var unpurchasedItems = await db.ShoppingListItems
-                .Where(s => s.HouseholdId == id && !s.IsPurchased)
-                .ToListAsync(ct);
-
-            var now = DateTime.UtcNow;
-
-            foreach (var need in plannedNeeds.Where(n => n.MissingFromPlannedQuantity > 0m))
-            {
-                var normalizedName = NormalizeKeyPart(need.ProductName);
-                var normalizedUnit = NormalizeKeyPart(need.Unit);
-
-                var existingMatch = unpurchasedItems.FirstOrDefault(s =>
-                    !s.IsPurchased &&
-                    s.HouseholdId == id &&
-                    NormalizeKeyPart(s.ProductName) == normalizedName &&
-                    NormalizeKeyPart(s.Unit) == normalizedUnit)
-                    ?? db.ShoppingListItems.Local.FirstOrDefault(s =>
-                        db.Entry(s).State != EntityState.Deleted &&
-                        !s.IsPurchased &&
-                        s.HouseholdId == id &&
-                        NormalizeKeyPart(s.ProductName) == normalizedName &&
-                        NormalizeKeyPart(s.Unit) == normalizedUnit);
-
-                if (existingMatch != null)
-                {
-                    existingMatch.Quantity = Math.Max(existingMatch.Quantity, need.MissingFromPlannedQuantity);
-                    existingMatch.ProductId ??= need.ProductId;
-                    existingMatch.UpdatedAt = now;
-                    existingMatch.Version += 1;
-                }
-                else
-                {
-                    var newItem = new ShoppingListItem
-                    {
-                        Id = Guid.NewGuid(),
-                        HouseholdId = id,
-                        ProductId = need.ProductId,
-                        ProductName = need.ProductName,
-                        Quantity = need.MissingFromPlannedQuantity,
-                        Unit = need.Unit,
-                        IsPurchased = false,
-                        AddedByUserId = userId,
-                        Version = 1,
-                        CreatedAt = now,
-                        UpdatedAt = now
-                    };
-                    db.ShoppingListItems.Add(newItem);
-                    unpurchasedItems.Add(newItem);
-                }
-            }
-
-            await db.SaveChangesAsync(ct);
+            await SyncFromPlannedInternalAsync(db, id, userId, ct);
 
             var allItems = await db.ShoppingListItems
                 .Where(s => s.HouseholdId == id)
@@ -618,6 +565,68 @@ public static class ShoppingListEndpoints
         endpoints.MapHouseholdEndpoints();
 
         return endpoints;
+    }
+
+    internal static async Task SyncFromPlannedInternalAsync(
+        EdiensDbContext db,
+        Guid householdId,
+        Guid userId,
+        CancellationToken ct)
+    {
+        var (_, plannedNeeds) = await BuildPlannedNeedsAsync(db, householdId, ct);
+
+        var unpurchasedItems = await db.ShoppingListItems
+            .Where(s => s.HouseholdId == householdId && !s.IsPurchased)
+            .ToListAsync(ct);
+
+        var now = DateTime.UtcNow;
+
+        foreach (var need in plannedNeeds.Where(n => n.MissingFromPlannedQuantity > 0m))
+        {
+            var normalizedName = NormalizeKeyPart(need.ProductName);
+            var normalizedUnit = NormalizeKeyPart(need.Unit);
+
+            var existingMatch = unpurchasedItems.FirstOrDefault(s =>
+                !s.IsPurchased &&
+                s.HouseholdId == householdId &&
+                NormalizeKeyPart(s.ProductName) == normalizedName &&
+                NormalizeKeyPart(s.Unit) == normalizedUnit)
+                ?? db.ShoppingListItems.Local.FirstOrDefault(s =>
+                    db.Entry(s).State != EntityState.Deleted &&
+                    !s.IsPurchased &&
+                    s.HouseholdId == householdId &&
+                    NormalizeKeyPart(s.ProductName) == normalizedName &&
+                    NormalizeKeyPart(s.Unit) == normalizedUnit);
+
+            if (existingMatch != null)
+            {
+                existingMatch.Quantity = Math.Max(existingMatch.Quantity, need.MissingFromPlannedQuantity);
+                existingMatch.ProductId ??= need.ProductId;
+                existingMatch.UpdatedAt = now;
+                existingMatch.Version += 1;
+            }
+            else
+            {
+                var newItem = new ShoppingListItem
+                {
+                    Id = Guid.NewGuid(),
+                    HouseholdId = householdId,
+                    ProductId = need.ProductId,
+                    ProductName = need.ProductName,
+                    Quantity = need.MissingFromPlannedQuantity,
+                    Unit = need.Unit,
+                    IsPurchased = false,
+                    AddedByUserId = userId,
+                    Version = 1,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                };
+                db.ShoppingListItems.Add(newItem);
+                unpurchasedItems.Add(newItem);
+            }
+        }
+
+        await db.SaveChangesAsync(ct);
     }
 
     private static string NormalizeKeyPart(string? value) =>

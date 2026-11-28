@@ -18,13 +18,11 @@ import { Badge } from '../../components/ui/Badge';
 import {
   ShoppingCart,
   Plus,
-  RefreshCw,
   Trash2,
   CheckCheck,
   Database,
   PackageCheck,
   X,
-  CalendarCheck,
 } from 'lucide-react';
 
 export interface ShoppingListViewProps {
@@ -34,8 +32,6 @@ export interface ShoppingListViewProps {
 export function ShoppingListView({ onShowToast }: ShoppingListViewProps) {
   const [items, setItems] = useState<ShoppingListItem[]>([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [isSyncing, setIsSyncing] = useState(false);
-  const [isSyncingPlanned, setIsSyncingPlanned] = useState(false);
 
   const [newName, setNewName] = useState('');
   const [newQuantity, setNewQuantity] = useState('1');
@@ -66,40 +62,28 @@ export function ShoppingListView({ onShowToast }: ShoppingListViewProps) {
     }
   }, [onShowToast]);
 
-  useEffect(() => {
-    loadItems();
+  const syncAndLoad = useCallback(async () => {
+    const hid = getActiveHouseholdId();
+    await syncFromPlanned(hid).catch(() => {});
+    await loadItems();
   }, [loadItems]);
 
-  const handleRefresh = async () => {
-    setIsSyncing(true);
-    try {
-      await loadItems();
-      onShowToast('Синхронізовано', 'Список покупок актуальний із базою даних PostgreSQL.', 'info');
-    } finally {
-      setIsSyncing(false);
-    }
-  };
-
-  const handleSyncFromPlanned = async () => {
-    setIsSyncingPlanned(true);
-    try {
-      const res = await syncFromPlanned(getActiveHouseholdId());
-      await loadItems();
-      onShowToast(
-        'Синхронізовано з планом',
-        res.message || 'Бракуючі інгредієнти із запланованих страв додано та згруповано без дублікатів.',
-        'success'
-      );
-    } catch (err: unknown) {
-      const msg =
-        err instanceof EdiensApiError
-          ? err.problem?.detail || err.message
-          : 'Не вдалося синхронізувати із запланованих страв';
-      onShowToast('Помилка синхронізації', msg, 'error');
-    } finally {
-      setIsSyncingPlanned(false);
-    }
-  };
+  useEffect(() => {
+    syncAndLoad();
+    const handleAutoRefresh = () => {
+      syncAndLoad();
+    };
+    window.addEventListener('ediens:refresh-data', handleAutoRefresh);
+    window.addEventListener('ediens:planned-updated', handleAutoRefresh);
+    window.addEventListener('ediens:inventory-updated', handleAutoRefresh);
+    window.addEventListener('focus', handleAutoRefresh);
+    return () => {
+      window.removeEventListener('ediens:refresh-data', handleAutoRefresh);
+      window.removeEventListener('ediens:planned-updated', handleAutoRefresh);
+      window.removeEventListener('ediens:inventory-updated', handleAutoRefresh);
+      window.removeEventListener('focus', handleAutoRefresh);
+    };
+  }, [syncAndLoad]);
 
   const handleAddItem = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -310,32 +294,8 @@ export function ShoppingListView({ onShowToast }: ShoppingListViewProps) {
         <div className="flex flex-wrap items-center gap-2.5">
           <Badge variant="outline" className="flex items-center gap-1.5 text-xs text-emerald-400 border-emerald-800/60 bg-emerald-950/30">
             <Database className="h-3.5 w-3.5 text-emerald-400" />
-            <span>PostgreSQL Synced</span>
+            <span>{isLoading ? 'Синхронізація...' : 'Автосинхронізація'}</span>
           </Badge>
-
-          <Button
-            variant="outline"
-            size="sm"
-            loading={isSyncingPlanned}
-            icon={<CalendarCheck className="h-3.5 w-3.5 text-amber-400" />}
-            onClick={handleSyncFromPlanned}
-            disabled={isSyncingPlanned || isLoading}
-            className="text-xs border-amber-800/60 text-amber-300 hover:bg-amber-950/40"
-          >
-            Синхронізувати бракуючі з плану
-          </Button>
-
-          <Button
-            variant="outline"
-            size="sm"
-            loading={isSyncing || isLoading}
-            icon={<RefreshCw className={`h-3.5 w-3.5 ${isLoading || isSyncing ? 'animate-spin' : ''}`} />}
-            onClick={handleRefresh}
-            disabled={isSyncing || isLoading}
-            className="text-xs"
-          >
-            Оновити
-          </Button>
         </div>
       </div>
 
@@ -487,7 +447,7 @@ export function ShoppingListView({ onShowToast }: ShoppingListViewProps) {
                 : 'Список покупок порожній'}
             </div>
             <p className="text-xs text-zinc-500">
-              Додайте новий товар у формі вище або скористайтеся 1-Click Cook у вкладці «Рецепти».
+              Додайте новий товар у формі вище або заплануйте страву на «Головній».
             </p>
           </CardContent>
         </Card>
