@@ -361,4 +361,57 @@ public class ShoppingListStackingTests : IClassFixture<EdiensTestApplication>
         Assert.NotNull(secondResult);
         Assert.Equal(2, secondResult.Items.Count);
     }
+
+    [Fact]
+    public async Task AddAndSyncShoppingList_CompatibleUnitsAndPurchasedToggle_MergeWithoutDuplicates()
+    {
+        var householdId = await CreateIsolatedHouseholdAsync();
+        var client = _app.CreateUserClient(DatabaseSeeder.OlegUserId);
+
+        // 1. Add 500 g of Цукор via POST /items
+        var addFirst = await client.PostAsJsonAsync(
+            $"/api/v1/households/{householdId}/shopping-list/items",
+            new AddShoppingListItemRequest("Цукор", 500m, "g"));
+        Assert.Equal(HttpStatusCode.OK, addFirst.StatusCode);
+
+        // 2. Add 1 kg of цукор via POST /items -> should convert to 1000 g and sum to 1500 g
+        var addSecond = await client.PostAsJsonAsync(
+            $"/api/v1/households/{householdId}/shopping-list/items",
+            new AddShoppingListItemRequest("  цукор ", 1m, "kg"));
+        Assert.Equal(HttpStatusCode.OK, addSecond.StatusCode);
+
+        var secondItem = await addSecond.Content.ReadFromJsonAsync<ShoppingListItemResponse>();
+        Assert.NotNull(secondItem);
+        Assert.Equal(1500m, secondItem.Quantity);
+        Assert.Equal("g", secondItem.Unit);
+
+        // 3. Add a purchased item and then uncheck it while an unpurchased item exists -> should merge, no duplicate
+        var purchasedSync = await client.PostAsJsonAsync(
+            $"/api/v1/households/{householdId}/shopping-list/sync",
+            new ShoppingListSyncRequest(
+                DateTime.UtcNow.AddMinutes(-1),
+                new List<ShoppingListClientChange>
+                {
+                    new(Guid.NewGuid(), "Цукор", 250m, "g", true, DateTime.UtcNow)
+                }));
+        Assert.Equal(HttpStatusCode.OK, purchasedSync.StatusCode);
+        var purchasedList = await purchasedSync.Content.ReadFromJsonAsync<ShoppingListSyncResponse>();
+        Assert.NotNull(purchasedList);
+        var purchasedRow = Assert.Single(purchasedList.Items, i => i.IsPurchased);
+
+        var uncheckSync = await client.PostAsJsonAsync(
+            $"/api/v1/households/{householdId}/shopping-list/sync",
+            new ShoppingListSyncRequest(
+                DateTime.UtcNow,
+                new List<ShoppingListClientChange>
+                {
+                    new(purchasedRow.Id, "Цукор", 250m, "g", false, DateTime.UtcNow.AddSeconds(2))
+                }));
+        Assert.Equal(HttpStatusCode.OK, uncheckSync.StatusCode);
+        var mergedList = await uncheckSync.Content.ReadFromJsonAsync<ShoppingListSyncResponse>();
+        Assert.NotNull(mergedList);
+        var onlyRow = Assert.Single(mergedList.Items);
+        Assert.Equal(1750m, onlyRow.Quantity);
+        Assert.False(onlyRow.IsPurchased);
+    }
 }
