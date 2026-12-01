@@ -279,9 +279,6 @@ export function App() {
                 <div className="flex items-center gap-2">
                   <span className="font-bold text-base tracking-tight text-white">ēdiens</span>
                 </div>
-                <p className="text-[11px] text-zinc-400 leading-none">
-                  Єдиний хаб запасів, макросів та рецептів
-                </p>
               </div>
             </button>
 
@@ -302,11 +299,10 @@ export function App() {
           <nav className="flex items-center gap-1 overflow-x-auto py-1">
             <button
               onClick={() => switchTab('home')}
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
-                activeTab === 'home'
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${activeTab === 'home'
                   ? 'bg-zinc-800 text-white border border-zinc-700 shadow-sm'
                   : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
-              }`}
+                }`}
             >
               <Home className="h-3.5 w-3.5 text-emerald-400" />
               <span>Головна</span>
@@ -314,11 +310,10 @@ export function App() {
 
             <button
               onClick={() => switchTab('inventory')}
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
-                activeTab === 'inventory'
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${activeTab === 'inventory'
                   ? 'bg-zinc-800 text-white border border-zinc-700 shadow-sm'
                   : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
-              }`}
+                }`}
             >
               <Refrigerator className="h-3.5 w-3.5 text-sky-400" />
               <span>Холодильник</span>
@@ -326,11 +321,10 @@ export function App() {
 
             <button
               onClick={() => switchTab('macros')}
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
-                activeTab === 'macros'
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${activeTab === 'macros'
                   ? 'bg-zinc-800 text-white border border-zinc-700 shadow-sm'
                   : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
-              }`}
+                }`}
             >
               <Activity className="h-3.5 w-3.5 text-amber-400" />
               <span>Макроси</span>
@@ -338,11 +332,10 @@ export function App() {
 
             <button
               onClick={() => switchTab('shopping')}
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
-                activeTab === 'shopping'
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${activeTab === 'shopping'
                   ? 'bg-zinc-800 text-white border border-zinc-700 shadow-sm'
                   : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
-              }`}
+                }`}
             >
               <ShoppingCart className="h-3.5 w-3.5 text-indigo-400" />
               <span>Покупки</span>
@@ -353,11 +346,10 @@ export function App() {
           <div className="flex items-center gap-2.5">
             {/* Online / Offline status */}
             <div
-              className={`hidden lg:flex items-center gap-1.5 text-xs font-mono px-2.5 py-1 rounded-lg border ${
-                isOffline
+              className={`hidden lg:flex items-center gap-1.5 text-xs font-mono px-2.5 py-1 rounded-lg border ${isOffline
                   ? 'bg-amber-950/40 border-amber-800 text-amber-300'
                   : 'bg-emerald-950/40 border-emerald-800 text-emerald-300'
-              }`}
+                }`}
             >
               {isOffline ? (
                 <>

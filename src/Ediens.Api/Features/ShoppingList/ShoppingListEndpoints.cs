@@ -830,6 +830,17 @@ public static class ShoppingListEndpoints
     private static string NormalizeKeyPart(string? value) =>
         (value ?? string.Empty).Trim().ToLowerInvariant();
 
+    private static (string Unit, decimal Quantity) NormalizeToBaseUnit(string unit, decimal quantity)
+    {
+        var normalized = NormalizeKeyPart(unit);
+        return normalized switch
+        {
+            "kg" => ("g", quantity * 1000m),
+            "l" => ("ml", quantity * 1000m),
+            _ => (unit, quantity)
+        };
+    }
+
     internal static bool TryConvertQuantity(decimal quantity, string? fromUnit, string? toUnit, out decimal converted)
     {
         var from = NormalizeKeyPart(fromUnit);
@@ -909,9 +920,10 @@ public static class ShoppingListEndpoints
                 if (string.IsNullOrWhiteSpace(productName) || ing.Quantity <= 0m)
                     continue;
 
-                var unit = string.IsNullOrWhiteSpace(ing.Unit) ? "g" : ing.Unit.Trim();
+                var rawUnit = string.IsNullOrWhiteSpace(ing.Unit) ? "g" : ing.Unit.Trim();
+                var rawRequired = ing.Quantity * servings;
+                var (unit, required) = NormalizeToBaseUnit(rawUnit, rawRequired);
                 var key = (NormalizeKeyPart(productName), NormalizeKeyPart(unit));
-                var required = ing.Quantity * servings;
 
                 if (!aggregated.TryGetValue(key, out var acc))
                 {
