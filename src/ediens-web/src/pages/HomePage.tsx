@@ -8,14 +8,13 @@ import {
   consumePlannedRecipe,
   getRecipes,
   getExpiringRecommendations,
-  deleteRecipe,
   PlannedRecipeItem,
   RecipeWithMeta,
 } from '../api/recipesAndPlanning';
 import { ediensApi, getActiveHouseholdId, EdiensApiError, generateUuid } from '../api/client';
 import { InsufficientInventoryExtensions, Recipe } from '../types/api';
 import { MissingIngredientsModal } from '../features/recipes/MissingIngredientsModal';
-import { RecipeCard, RecipeShortfallItem } from '../features/recipes/RecipeCard';
+import { RecipeCard } from '../features/recipes/RecipeCard';
 import { RecipeFormModal } from '../features/recipes/RecipeFormModal';
 import { Card, CardContent } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
@@ -23,17 +22,13 @@ import { Badge } from '../components/ui/Badge';
 import { Modal } from '../components/ui/Modal';
 import { Input } from '../components/ui/Input';
 import {
-  Home,
   CalendarClock,
+  CalendarPlus,
   Sparkles,
   Plus,
   Minus,
   Trash2,
   UtensilsCrossed,
-  Clock,
-  CheckCircle2,
-  AlertCircle,
-  ArrowRight,
   Search,
   Users,
 } from 'lucide-react';
@@ -70,6 +65,13 @@ export function HomePage({
   // Clear Planned Confirmation Modal
   const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
   const [isClearingPlanned, setIsClearingPlanned] = useState(false);
+
+  // Remove Single Planned Confirmation Modal
+  const [removeConfirmItem, setRemoveConfirmItem] = useState<PlannedRecipeItem | null>(null);
+
+  // Add to Plan Servings Prompt Modal (from All Recipes card)
+  const [addToPlanModalRecipe, setAddToPlanModalRecipe] = useState<Recipe | null>(null);
+  const [addToPlanServings, setAddToPlanServings] = useState(1);
 
   // Consume Planned Servings Modal (when servings > 1)
   const [consumeModalItem, setConsumeModalItem] = useState<PlannedRecipeItem | null>(null);
@@ -167,6 +169,7 @@ export function HomePage({
     try {
       await removePlannedRecipe(item.id, getActiveHouseholdId());
       setPlannedRecipes((prev) => prev.filter((p) => p.id !== item.id));
+      setRemoveConfirmItem(null);
       window.dispatchEvent(new CustomEvent('ediens:planned-updated'));
       onShowToast('Видалено з плану', 'Рецепт прибрано із запланованих.', 'info');
     } catch (err: unknown) {
@@ -258,6 +261,7 @@ export function HomePage({
         'success'
       );
       setIsPickerOpen(false);
+      setAddToPlanModalRecipe(null);
       await loadDashboard();
     } catch (err: unknown) {
       const msg =
@@ -267,62 +271,6 @@ export function HomePage({
       onShowToast('Помилка', msg, 'error');
     } finally {
       setAddingRecipeId(null);
-    }
-  };
-
-  const handleCookCatalogRecipe = async (
-    recipe: Recipe,
-    servings: number = 1,
-    mealType: string = 'Dinner'
-  ) => {
-    try {
-      const result = await ediensApi.recipes.cookRecipe(recipe.id, {
-        householdId: getActiveHouseholdId(),
-        servings,
-        mealType,
-      });
-      const calories = result.loggedMacros?.calories ?? Math.round(recipe.totalCalories * servings);
-      onShowToast(
-        'Приготовано (1-Click Cook)!',
-        `Страву «${recipe.title}» (${servings} порц.) приготовано, запаси списано за FEFO (+${calories} ккал).`,
-        'success'
-      );
-      window.dispatchEvent(new CustomEvent('ediens:refresh-data'));
-      window.dispatchEvent(new CustomEvent('ediens:inventory-updated'));
-      window.dispatchEvent(new CustomEvent('ediens:macros-updated'));
-      await loadDashboard();
-    } catch (err: unknown) {
-      if (err instanceof EdiensApiError && err.status === 422) {
-        const ext = err.problem?.extensions as Record<string, unknown> | undefined;
-        const missing = (ext?.missingIngredients ||
-          []) as InsufficientInventoryExtensions['missingIngredients'];
-        setMissingModalData({
-          recipeTitle: recipe.title,
-          missingIngredients: missing,
-        });
-      } else {
-        const msg =
-          err instanceof EdiensApiError
-            ? err.problem?.detail || err.message
-            : 'Помилка приготування страви';
-        onShowToast('Помилка', msg, 'error');
-      }
-    }
-  };
-
-  const handleDeleteRecipe = async (recipe: Recipe) => {
-    try {
-      await deleteRecipe(recipe.id, getActiveHouseholdId());
-      setCatalogRecipes((prev) => prev.filter((r) => r.id !== recipe.id));
-      setRecommendedRecipes((prev) => prev.filter((r) => r.id !== recipe.id));
-      onShowToast('Рецепт видалено', `Страву «${recipe.title}» видалено.`, 'info');
-      window.dispatchEvent(new CustomEvent('ediens:refresh-data'));
-    } catch (err: unknown) {
-      const msg =
-        err instanceof EdiensApiError
-          ? err.problem?.detail || err.message
-          : 'Не вдалося видалити рецепт';
-      onShowToast('Помилка видалення', msg, 'error');
     }
   };
 
@@ -351,18 +299,6 @@ export function HomePage({
           : 'Помилка додавання до списку покупок';
       onShowToast('Помилка', msg, 'error');
     }
-  };
-
-  const handleAddShortfall = async (items: RecipeShortfallItem[]) => {
-    await handleAddMissingToShopping(
-      items.map((i) => ({
-        productId: i.productId,
-        productName: i.productName,
-        requiredQuantity: i.requiredQuantity,
-        availableQuantity: i.availableQuantity,
-        unit: i.unit,
-      }))
-    );
   };
 
   const plannedRecipeIds = useMemo(
@@ -429,46 +365,6 @@ export function HomePage({
 
   return (
     <div className="space-y-8 animate-fade-in">
-      {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-white flex items-center gap-2.5">
-            <Home className="h-6 w-6 text-emerald-400" />
-            <span>Головна панель & Рецепти</span>
-          </h1>
-          <p className="text-xs text-zinc-400 mt-1">
-            Плануйте меню домогосподарства, готуйте в 1 клік та рятуйте інгредієнти з терміном, що спливає.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="default"
-            size="sm"
-            icon={<Plus className="h-3.5 w-3.5 text-zinc-950" />}
-            onClick={() => {
-              setEditingRecipe(null);
-              setIsFormModalOpen(true);
-            }}
-            className="text-xs"
-          >
-            + Новий рецепт
-          </Button>
-
-          {onNavigateToShoppingList && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={onNavigateToShoppingList}
-              className="text-xs text-sky-400 hover:text-sky-300"
-            >
-              <span>Список покупок</span>
-              <ArrowRight className="h-3.5 w-3.5 ml-1" />
-            </Button>
-          )}
-        </div>
-      </div>
-
       {/* Section 1: Planned Recipes */}
       <section className="space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -529,13 +425,10 @@ export function HomePage({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {plannedRecipes.map((item) => {
               const title = item.recipeTitle || item.title || item.recipe?.title || 'Запланована страва';
-              const prepTime = item.prepTimeMinutes ?? item.recipe?.prepTimeMinutes;
               const ingredients = item.ingredients || [];
               const missingCount =
                 item.missingIngredientsCount ??
                 ingredients.filter((i) => !i.isAvailable || i.shortfall > 0).length;
-              const isAllAvailable =
-                item.canCookImmediately !== undefined ? item.canCookImmediately : missingCount === 0;
               const isBusy = updatingPlannedId === item.id || consumingPlannedId === item.id;
 
               return (
@@ -545,24 +438,18 @@ export function HomePage({
                   className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-4 space-y-3 hover:border-zinc-700 transition-all cursor-pointer"
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <h3 className="font-semibold text-zinc-100 text-sm hover:text-emerald-300 transition-colors">
-                          {title}
-                        </h3>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="font-semibold text-zinc-100 text-sm hover:text-emerald-300 transition-colors">
+                        {title}
+                      </h3>
+                      {missingCount > 0 && (
                         <Badge
-                          variant={isAllAvailable ? 'fefo-fresh' : 'fefo-warning'}
+                          variant="fefo-warning"
                           dot
                           className="text-[10px] font-mono"
                         >
-                          {isAllAvailable ? 'Все в наявності' : `Бракує: ${missingCount}`}
+                          Бракує: {missingCount}
                         </Badge>
-                      </div>
-                      {prepTime !== undefined && prepTime > 0 && (
-                        <div className="flex items-center gap-1 text-[11px] font-mono text-zinc-400">
-                          <Clock className="h-3 w-3 text-sky-400" />
-                          <span>{prepTime} хв</span>
-                        </div>
                       )}
                     </div>
 
@@ -581,7 +468,7 @@ export function HomePage({
 
                       <button
                         type="button"
-                        onClick={() => handleRemovePlanned(item)}
+                        onClick={() => setRemoveConfirmItem(item)}
                         disabled={isBusy}
                         title="Видалити з плану"
                         aria-label="Видалити"
@@ -622,40 +509,6 @@ export function HomePage({
                       </button>
                     </div>
                   </div>
-
-                  {/* Ingredient Availability Summary */}
-                  {ingredients.length > 0 && (
-                    <div className="space-y-1 pt-1">
-                      <div className="text-[11px] font-medium text-zinc-400 uppercase tracking-wider">
-                        Інгредієнти:
-                      </div>
-                      <div className="space-y-1 max-h-32 overflow-y-auto pr-1">
-                        {ingredients.map((ing, idx) => (
-                          <div
-                            key={idx}
-                            className="flex items-center justify-between text-xs py-0.5"
-                          >
-                            <div className="flex items-center gap-1.5 text-zinc-300">
-                              {ing.isAvailable ? (
-                                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                              ) : (
-                                <AlertCircle className="h-3.5 w-3.5 text-rose-400 shrink-0" />
-                              )}
-                              <span>{ing.productName}</span>
-                            </div>
-                            <span className="font-mono text-zinc-400">
-                              {ing.requiredQuantity} {ing.unit}
-                              {ing.shortfall > 0 && (
-                                <span className="ml-1.5 text-rose-400">
-                                  (-{ing.shortfall} {ing.unit})
-                                </span>
-                              )}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
                 </div>
               );
             })}
@@ -706,22 +559,17 @@ export function HomePage({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {enrichedAndSortedRecipes.map((recipe) => {
               const isPlanned = plannedRecipeIds.has(recipe.id);
-              const isUrgent = (recipe.expiringIngredientsCount ?? 0) > 0 && !isPlanned;
               return (
                 <RecipeCard
                   key={recipe.id}
                   recipe={recipe}
-                  isUrgent={isUrgent}
+                  variant="compact"
                   isPlanned={isPlanned}
                   onClick={(r) => onOpenRecipe?.(r.id, r as RecipeWithMeta, isPlanned)}
-                  onCook={handleCookCatalogRecipe}
-                  onAddToPlan={(r, servings) => handleAddToPlan(r.id, servings, r.title)}
-                  onEdit={(r) => {
-                    setEditingRecipe(r as RecipeWithMeta);
-                    setIsFormModalOpen(true);
+                  onAddToPlan={(r) => {
+                    setAddToPlanServings(1);
+                    setAddToPlanModalRecipe(r);
                   }}
-                  onDelete={handleDeleteRecipe}
-                  onAddShortfall={handleAddShortfall}
                 />
               );
             })}
@@ -828,6 +676,48 @@ export function HomePage({
         </p>
       </Modal>
 
+      {/* Remove Single Planned Recipe Confirmation Modal */}
+      <Modal
+        isOpen={Boolean(removeConfirmItem)}
+        onClose={() => !updatingPlannedId && setRemoveConfirmItem(null)}
+        maxWidth="sm"
+        title="Видалити рецепт із плану?"
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={Boolean(updatingPlannedId)}
+              onClick={() => setRemoveConfirmItem(null)}
+            >
+              Скасувати
+            </Button>
+            <Button
+              variant="default"
+              size="sm"
+              loading={Boolean(removeConfirmItem && updatingPlannedId === removeConfirmItem.id)}
+              onClick={() => removeConfirmItem && handleRemovePlanned(removeConfirmItem)}
+              className="bg-rose-500 hover:bg-rose-400 text-white"
+            >
+              Видалити
+            </Button>
+          </div>
+        }
+      >
+        <p className="text-xs text-zinc-300 leading-relaxed">
+          Чи дійсно видалити рецепт{' '}
+          <span className="font-semibold text-zinc-100">
+            «
+            {removeConfirmItem?.recipeTitle ||
+              removeConfirmItem?.title ||
+              removeConfirmItem?.recipe?.title ||
+              'Запланована страва'}
+            »
+          </span>{' '}
+          із запланованих?
+        </p>
+      </Modal>
+
       {/* Consume Planned Servings Modal */}
       <Modal
         isOpen={Boolean(consumeModalItem)}
@@ -903,6 +793,75 @@ export function HomePage({
               За замовчуванням обрано кількість учасників домогосподарства ({Math.max(1, householdMembersCount ?? 1)}).
               Інгредієнти будуть списані за FEFO, а макроси залоговані у щоденник.
             </p>
+          </div>
+        )}
+      </Modal>
+
+      {/* Add to Plan Servings Prompt Modal */}
+      <Modal
+        isOpen={Boolean(addToPlanModalRecipe)}
+        onClose={() => !addingRecipeId && setAddToPlanModalRecipe(null)}
+        maxWidth="sm"
+        title="Скільки порцій додати в план?"
+        description={addToPlanModalRecipe?.title}
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={Boolean(addingRecipeId)}
+              onClick={() => setAddToPlanModalRecipe(null)}
+            >
+              Скасувати
+            </Button>
+            <Button
+              variant="default"
+              size="sm"
+              loading={Boolean(addToPlanModalRecipe && addingRecipeId === addToPlanModalRecipe.id)}
+              icon={<CalendarPlus className="h-3.5 w-3.5 text-zinc-950" />}
+              onClick={() =>
+                addToPlanModalRecipe &&
+                handleAddToPlan(
+                  addToPlanModalRecipe.id,
+                  addToPlanServings,
+                  addToPlanModalRecipe.title
+                )
+              }
+            >
+              У план ({addToPlanServings} порц.)
+            </Button>
+          </div>
+        }
+      >
+        {addToPlanModalRecipe && (
+          <div className="flex items-center justify-between p-3 rounded-xl bg-zinc-900/60 border border-zinc-800">
+            <div className="flex items-center gap-2 text-xs text-zinc-300">
+              <Users className="h-4 w-4 text-sky-400" />
+              <span>Кількість порцій:</span>
+            </div>
+            <div className="flex items-center gap-1.5 bg-zinc-950 rounded-lg border border-zinc-800 p-0.5">
+              <button
+                type="button"
+                onClick={() => setAddToPlanServings((s) => Math.max(1, s - 1))}
+                disabled={addToPlanServings <= 1}
+                aria-label="Зменшити порції"
+                className="h-7 w-7 rounded flex items-center justify-center text-zinc-300 hover:text-white hover:bg-zinc-800 disabled:opacity-30"
+              >
+                <Minus className="h-3.5 w-3.5" />
+              </button>
+              <span className="font-mono font-bold text-sm text-white min-w-[2.5rem] text-center">
+                {addToPlanServings}
+              </span>
+              <button
+                type="button"
+                onClick={() => setAddToPlanServings((s) => Math.min(20, s + 1))}
+                disabled={addToPlanServings >= 20}
+                aria-label="Збільшити порції"
+                className="h-7 w-7 rounded flex items-center justify-center text-zinc-300 hover:text-white hover:bg-zinc-800 disabled:opacity-30"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
         )}
       </Modal>
