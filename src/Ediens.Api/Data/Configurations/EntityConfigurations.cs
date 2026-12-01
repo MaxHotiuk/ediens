@@ -261,6 +261,7 @@ public class ShoppingListItemConfiguration : IEntityTypeConfiguration<ShoppingLi
 
         builder.Property(e => e.ProductName).HasMaxLength(255).IsRequired();
         builder.Property(e => e.Quantity).HasPrecision(10, 2).IsRequired();
+        builder.Property(e => e.PlannedQuantity).HasPrecision(10, 2).HasDefaultValue(0m).IsRequired();
         builder.Property(e => e.Unit).HasMaxLength(10).IsRequired();
         builder.Property(e => e.Version).HasDefaultValue(1);
         builder.Property(e => e.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");

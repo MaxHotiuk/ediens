@@ -68,14 +68,22 @@ export function RecipeCard({
   const [isAddingToPlan, setIsAddingToPlan] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
 
+  // Safely extract macros (supports both totalCalories/totalProtein and calories/protein DTO shapes)
+  const rAny = recipe as unknown as Record<string, unknown>;
+  const baseCalories = Number(recipe.totalCalories ?? rAny.calories ?? 0) || 0;
+  const baseProtein = Number(recipe.totalProtein ?? rAny.protein ?? 0) || 0;
+  const baseFat = Number(recipe.totalFat ?? rAny.fat ?? 0) || 0;
+  const baseCarbs = Number(recipe.totalCarbs ?? rAny.carbs ?? 0) || 0;
+  const safeIngredients = Array.isArray(recipe.ingredients) ? recipe.ingredients : [];
+
   // Recalculate dynamic macros based on servings (1 to 8 portions)
-  const scaledCalories = Math.round(recipe.totalCalories * servings);
-  const scaledProtein = Number((recipe.totalProtein * servings).toFixed(1));
-  const scaledFat = Number((recipe.totalFat * servings).toFixed(1));
-  const scaledCarbs = Number((recipe.totalCarbs * servings).toFixed(1));
+  const scaledCalories = Math.round(baseCalories * servings);
+  const scaledProtein = Number((baseProtein * servings).toFixed(1));
+  const scaledFat = Number((baseFat * servings).toFixed(1));
+  const scaledCarbs = Number((baseCarbs * servings).toFixed(1));
 
   // Recalculate ingredients, availability and shortfalls for the chosen servings count
-  const computedIngredients = recipe.ingredients.map((ing) => {
+  const computedIngredients = safeIngredients.map((ing) => {
     const available =
       (ing as { availableQuantity?: number }).availableQuantity !== undefined
         ? Number((ing as { availableQuantity?: number }).availableQuantity)
@@ -179,19 +187,19 @@ export function RecipeCard({
           <div className="grid grid-cols-4 gap-1.5 p-2 rounded-lg bg-zinc-900/60 border border-zinc-800/60 text-center font-mono text-xs">
             <div>
               <div className="text-[10px] text-zinc-500 uppercase">Ккал</div>
-              <div className="font-bold text-amber-400 mt-0.5">{Math.round(recipe.totalCalories)}</div>
+              <div className="font-bold text-amber-400 mt-0.5">{Math.round(baseCalories)}</div>
             </div>
             <div>
               <div className="text-[10px] text-zinc-500 uppercase">Біл.</div>
-              <div className="font-bold text-sky-300 mt-0.5">{Number(recipe.totalProtein.toFixed(1))}г</div>
+              <div className="font-bold text-sky-300 mt-0.5">{Number(baseProtein.toFixed(1))}г</div>
             </div>
             <div>
               <div className="text-[10px] text-zinc-500 uppercase">Жир.</div>
-              <div className="font-bold text-rose-300 mt-0.5">{Number(recipe.totalFat.toFixed(1))}г</div>
+              <div className="font-bold text-rose-300 mt-0.5">{Number(baseFat.toFixed(1))}г</div>
             </div>
             <div>
               <div className="text-[10px] text-zinc-500 uppercase">Вуг.</div>
-              <div className="font-bold text-emerald-300 mt-0.5">{Number(recipe.totalCarbs.toFixed(1))}г</div>
+              <div className="font-bold text-emerald-300 mt-0.5">{Number(baseCarbs.toFixed(1))}г</div>
             </div>
           </div>
 

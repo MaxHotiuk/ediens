@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using Ediens.Api.Data;
 using Ediens.Api.Entities;
 using Ediens.Api.Features.Common;
+using Ediens.Api.Features.Recipes;
 using Ediens.Api.Features.ShoppingList;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
@@ -413,5 +414,134 @@ public class ShoppingListStackingTests : IClassFixture<EdiensTestApplication>
         var onlyRow = Assert.Single(mergedList.Items);
         Assert.Equal(1750m, onlyRow.Quantity);
         Assert.False(onlyRow.IsPurchased);
+    }
+
+    [Fact]
+    public async Task PlannedRecipes_ReserveInventoryAndSyncShoppingListOnAddAndRemove()
+    {
+        var householdId = await CreateIsolatedHouseholdAsync();
+
+        Guid recipeAId;
+        Guid recipeBId;
+
+        using (var scope = _app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<EdiensDbContext>();
+
+            var chicken = new Product
+            {
+                Id = Guid.NewGuid(),
+                Name = "Куряче філе",
+                CaloriesPer100g = 110m,
+                ProteinPer100g = 23m,
+                FatPer100g = 1.5m,
+                CarbsPer100g = 0m
+            };
+            db.Products.Add(chicken);
+
+            // Inventory has 200g of chicken
+            db.InventoryItems.Add(new InventoryItem
+            {
+                Id = Guid.NewGuid(),
+                HouseholdId = householdId,
+                ProductId = chicken.Id,
+                Location = "Fridge",
+                Quantity = 200m,
+                Unit = "g",
+                ExpiresAt = DateTime.UtcNow.AddDays(5)
+            });
+
+            var recipeA = new Recipe
+            {
+                Id = Guid.NewGuid(),
+                HouseholdId = householdId,
+                Title = "Курка гриль",
+                Instructions = "Смажити",
+                PrepTimeMinutes = 20,
+                Ingredients = new List<RecipeIngredient>
+                {
+                    new() { Id = Guid.NewGuid(), ProductId = chicken.Id, Quantity = 150m, Unit = "g" }
+                }
+            };
+            var recipeB = new Recipe
+            {
+                Id = Guid.NewGuid(),
+                HouseholdId = householdId,
+                Title = "Курка в соусі",
+                Instructions = "Тушкувати",
+                PrepTimeMinutes = 25,
+                Ingredients = new List<RecipeIngredient>
+                {
+                    new() { Id = Guid.NewGuid(), ProductId = chicken.Id, Quantity = 150m, Unit = "g" }
+                }
+            };
+            db.Recipes.AddRange(recipeA, recipeB);
+            recipeAId = recipeA.Id;
+            recipeBId = recipeB.Id;
+
+            await db.SaveChangesAsync();
+        }
+
+        var client = _app.CreateUserClient(DatabaseSeeder.OlegUserId);
+
+        // 1. Add Recipe A (2 servings = 300g needed, 200g in stock -> 100g missing in shopping list)
+        var addARes = await client.PostAsJsonAsync(
+            $"/api/v1/households/{householdId}/planned-recipes",
+            new CreatePlannedRecipeRequest(recipeAId, 2));
+        Assert.Equal(HttpStatusCode.Created, addARes.StatusCode);
+        var plannedA = await addARes.Content.ReadFromJsonAsync<PlannedRecipeDto>();
+        Assert.NotNull(plannedA);
+
+        // Check recommendations: Recipe B should see 0g remaining available (since 200g is fully reserved by Recipe A)
+        var recsRes = await client.GetAsync($"/api/v1/recipes/recommendations?householdId={householdId}&limit=50");
+        Assert.Equal(HttpStatusCode.OK, recsRes.StatusCode);
+        var recs = await recsRes.Content.ReadFromJsonAsync<RecipeRecommendationListResponse>();
+        Assert.NotNull(recs);
+        var recB = Assert.Single(recs.Recommendations, r => r.RecipeId == recipeBId);
+        var recBIng = Assert.Single(recB.Ingredients);
+        Assert.Equal(0m, recBIng.AvailableQuantity);
+        Assert.False(recBIng.IsAvailable);
+
+        // Check shopping list: should have 100g chicken
+        var listAfterA = await client.GetFromJsonAsync<ShoppingListSyncResponse>(
+            $"/api/v1/households/{householdId}/shopping-list");
+        Assert.NotNull(listAfterA);
+        var chickenAfterA = Assert.Single(listAfterA.Items, i => i.ProductName == "Куряче філе");
+        Assert.Equal(100m, chickenAfterA.Quantity);
+
+        // 2. Add Recipe B (1 serving = 150g needed -> total 450g needed -> 250g missing)
+        var addBRes = await client.PostAsJsonAsync(
+            $"/api/v1/households/{householdId}/planned-recipes",
+            new CreatePlannedRecipeRequest(recipeBId, 1));
+        Assert.Equal(HttpStatusCode.Created, addBRes.StatusCode);
+        var plannedB = await addBRes.Content.ReadFromJsonAsync<PlannedRecipeDto>();
+        Assert.NotNull(plannedB);
+
+        var listAfterB = await client.GetFromJsonAsync<ShoppingListSyncResponse>(
+            $"/api/v1/households/{householdId}/shopping-list");
+        Assert.NotNull(listAfterB);
+        var chickenAfterB = Assert.Single(listAfterB.Items, i => i.ProductName == "Куряче філе");
+        Assert.Equal(250m, chickenAfterB.Quantity);
+
+        // 3. Remove Recipe B -> shopping list should drop back to 100g
+        var delBRes = await client.DeleteAsync(
+            $"/api/v1/households/{householdId}/planned-recipes/{plannedB.Id}");
+        Assert.Equal(HttpStatusCode.NoContent, delBRes.StatusCode);
+
+        var listAfterDelB = await client.GetFromJsonAsync<ShoppingListSyncResponse>(
+            $"/api/v1/households/{householdId}/shopping-list");
+        Assert.NotNull(listAfterDelB);
+        var chickenAfterDelB = Assert.Single(listAfterDelB.Items, i => i.ProductName == "Куряче філе");
+        Assert.Equal(100m, chickenAfterDelB.Quantity);
+
+        // 4. Remove Recipe A -> chicken should be completely removed from shopping list
+        var delARes = await client.DeleteAsync(
+            $"/api/v1/households/{householdId}/planned-recipes/{plannedA.Id}");
+        Assert.Equal(HttpStatusCode.NoContent, delARes.StatusCode);
+
+        var listAfterDelA = await client.GetFromJsonAsync<ShoppingListSyncResponse>(
+            $"/api/v1/households/{householdId}/shopping-list");
+        Assert.NotNull(listAfterDelA);
+        Assert.Empty(listAfterDelA.Items);
     }
 }

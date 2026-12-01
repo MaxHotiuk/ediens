@@ -40,13 +40,21 @@ public static class RecipeEndpoints
 
             var limitCount = (limit.HasValue && limit.Value > 0) ? Math.Min(limit.Value, 50) : 10;
 
-            // Завантажуємо активні запаси домогосподарства
+            // Завантажуємо активні запаси домогосподарства та вже заплановані рецепти (для бронювання)
             var inventoryItems = await db.InventoryItems
                 .Include(i => i.Product)
                 .Where(i => i.HouseholdId == householdId && i.Quantity > 0)
                 .ToListAsync(ct);
 
-            var now = DateTime.UtcNow;
+            var plannedRecipes = await db.PlannedRecipes
+                .Include(p => p.Recipe)
+                .ThenInclude(r => r.Ingredients)
+                .ThenInclude(i => i.Product)
+                .Where(p => p.HouseholdId == householdId)
+                .ToListAsync(ct);
+
+            var reservationTracker = new InventoryReservationTracker(inventoryItems);
+            reservationTracker.ReservePlannedRecipes(plannedRecipes);
 
             // Завантажуємо рецепти з їхніми інгредієнтами
             var query = db.Recipes
@@ -70,13 +78,13 @@ public static class RecipeEndpoints
 
                 foreach (var ingredient in recipe.Ingredients)
                 {
-                    var matchingBatches = inventoryItems
-                        .Where(i => i.ProductId == ingredient.ProductId ||
-                                    (i.Product != null && ingredient.Product != null &&
-                                     string.Equals(i.Product.Name, ingredient.Product.Name, StringComparison.OrdinalIgnoreCase)))
-                        .ToList();
+                    var (availableQty, hasExpiring) = reservationTracker.CheckAndReserve(
+                        ingredient.ProductId,
+                        ingredient.Product?.Name,
+                        ingredient.Unit,
+                        ingredient.Quantity,
+                        reserve: false);
 
-                    var availableQty = matchingBatches.Sum(b => b.Quantity);
                     bool isAvailable = availableQty >= ingredient.Quantity;
                     if (!isAvailable)
                     {
@@ -92,8 +100,8 @@ public static class RecipeEndpoints
                         AvailableQuantity: availableQty
                     ));
 
-                    // Перевіряємо, чи є партії, термін яких збігає < 72 годин
-                    if (matchingBatches.Any(b => (b.ExpiresAt - now).TotalHours <= 72))
+                    // Перевіряємо, чи є незаброньовані партії, термін яких збігає < 72 годин
+                    if (hasExpiring)
                     {
                         expiringCount++;
                     }
@@ -245,16 +253,26 @@ public static class RecipeEndpoints
                     householdId: householdId.Value);
             }
 
-            List<InventoryItem>? inventoryItems = null;
+            InventoryReservationTracker? reservationTracker = null;
             if (householdId.HasValue)
             {
-                inventoryItems = await db.InventoryItems
+                var inventoryItems = await db.InventoryItems
                     .Include(i => i.Product)
                     .Where(i => i.HouseholdId == householdId.Value && i.Quantity > 0)
                     .ToListAsync(ct);
+
+                var plannedRecipes = await db.PlannedRecipes
+                    .Include(p => p.Recipe)
+                    .ThenInclude(r => r.Ingredients)
+                    .ThenInclude(i => i.Product)
+                    .Where(p => p.HouseholdId == householdId.Value)
+                    .ToListAsync(ct);
+
+                reservationTracker = new InventoryReservationTracker(inventoryItems);
+                reservationTracker.ReservePlannedRecipes(plannedRecipes);
             }
 
-            return Results.Ok(ToSummaryDto(recipe, inventoryItems));
+            return Results.Ok(ToSummaryDto(recipe, reservationTracker));
         })
         .WithName("GetRecipeById")
         .WithSummary("Отримати деталі рецепту за ідентифікатором");
@@ -284,7 +302,26 @@ public static class RecipeEndpoints
                 .OrderByDescending(r => r.CreatedAt)
                 .ToListAsync(ct);
 
-            var result = recipes.Select(ToSummaryDto).ToList();
+            InventoryReservationTracker? reservationTracker = null;
+            if (householdId.HasValue)
+            {
+                var inventoryItems = await db.InventoryItems
+                    .Include(i => i.Product)
+                    .Where(i => i.HouseholdId == householdId.Value && i.Quantity > 0)
+                    .ToListAsync(ct);
+
+                var plannedRecipes = await db.PlannedRecipes
+                    .Include(p => p.Recipe)
+                    .ThenInclude(r => r.Ingredients)
+                    .ThenInclude(i => i.Product)
+                    .Where(p => p.HouseholdId == householdId.Value)
+                    .ToListAsync(ct);
+
+                reservationTracker = new InventoryReservationTracker(inventoryItems);
+                reservationTracker.ReservePlannedRecipes(plannedRecipes);
+            }
+
+            var result = recipes.Select(r => ToSummaryDto(r, reservationTracker)).ToList();
             return Results.Ok(result);
         })
         .WithName("GetRecipes")
@@ -503,7 +540,7 @@ public static class RecipeEndpoints
                 .Where(i => i.HouseholdId == id && i.Quantity > 0)
                 .ToListAsync(ct);
 
-            var result = planned.Select(p => ToPlannedRecipeDto(p, inventoryItems)).ToList();
+            var result = ToPlannedRecipeDtos(planned, inventoryItems);
             return Results.Ok(result);
         })
         .WithName("GetPlannedRecipes")
@@ -569,7 +606,16 @@ public static class RecipeEndpoints
 
                 await db.SaveChangesAsync(ct);
                 await ShoppingListEndpoints.SyncFromPlannedInternalAsync(db, id, userId, ct);
-                return Results.Ok(ToPlannedRecipeDto(existing, inventoryItems));
+
+                var allPlanned = await db.PlannedRecipes
+                    .Include(p => p.Recipe)
+                    .ThenInclude(r => r.Ingredients)
+                    .ThenInclude(i => i.Product)
+                    .Where(p => p.HouseholdId == id)
+                    .ToListAsync(ct);
+                var updatedDto = ToPlannedRecipeDtos(allPlanned, inventoryItems)
+                    .First(p => p.Id == existing.Id);
+                return Results.Ok(updatedDto);
             }
 
             var planned = new PlannedRecipe
@@ -589,9 +635,18 @@ public static class RecipeEndpoints
             await db.SaveChangesAsync(ct);
             await ShoppingListEndpoints.SyncFromPlannedInternalAsync(db, id, userId, ct);
 
+            var allPlannedAfterAdd = await db.PlannedRecipes
+                .Include(p => p.Recipe)
+                .ThenInclude(r => r.Ingredients)
+                .ThenInclude(i => i.Product)
+                .Where(p => p.HouseholdId == id)
+                .ToListAsync(ct);
+            var createdDto = ToPlannedRecipeDtos(allPlannedAfterAdd, inventoryItems)
+                .First(p => p.Id == planned.Id);
+
             return Results.Created(
                 $"/api/v1/households/{id}/planned-recipes/{planned.Id}",
-                ToPlannedRecipeDto(planned, inventoryItems));
+                createdDto);
         })
         .WithName("AddPlannedRecipe")
         .WithSummary("Додати рецепт до плану харчування");
@@ -651,7 +706,17 @@ public static class RecipeEndpoints
                 .Where(i => i.HouseholdId == id && i.Quantity > 0)
                 .ToListAsync(ct);
 
-            return Results.Ok(ToPlannedRecipeDto(planned, inventoryItems));
+            var allPlanned = await db.PlannedRecipes
+                .Include(p => p.Recipe)
+                .ThenInclude(r => r.Ingredients)
+                .ThenInclude(i => i.Product)
+                .Where(p => p.HouseholdId == id)
+                .ToListAsync(ct);
+
+            var updatedDto = ToPlannedRecipeDtos(allPlanned, inventoryItems)
+                .First(p => p.Id == planned.Id);
+
+            return Results.Ok(updatedDto);
         })
         .WithName("UpdatePlannedRecipe")
         .WithSummary("Оновити запланований рецепт");
@@ -687,6 +752,7 @@ public static class RecipeEndpoints
 
             db.PlannedRecipes.Remove(planned);
             await db.SaveChangesAsync(ct);
+            await ShoppingListEndpoints.SyncFromPlannedInternalAsync(db, id, userId, ct);
 
             return Results.NoContent();
         })
@@ -717,6 +783,7 @@ public static class RecipeEndpoints
             {
                 db.PlannedRecipes.RemoveRange(planned);
                 await db.SaveChangesAsync(ct);
+                await ShoppingListEndpoints.SyncFromPlannedInternalAsync(db, id, userId, ct);
             }
 
             return Results.NoContent();
@@ -792,6 +859,7 @@ public static class RecipeEndpoints
             }
 
             await db.SaveChangesAsync(ct);
+            await ShoppingListEndpoints.SyncFromPlannedInternalAsync(db, id, userId, ct);
 
             return Results.Ok(new ConsumePlannedRecipeResponse(
                 RecipeId: planned.RecipeId,
@@ -1050,15 +1118,14 @@ public static class RecipeEndpoints
     private static RecipeSummaryDto ToSummaryDto(Recipe recipe) =>
         ToSummaryDto(recipe, null);
 
-    private static RecipeSummaryDto ToSummaryDto(Recipe recipe, List<InventoryItem>? inventoryItems)
+    private static RecipeSummaryDto ToSummaryDto(Recipe recipe, InventoryReservationTracker? reservationTracker)
     {
-        var now = DateTime.UtcNow;
         int expiringCount = 0;
 
         var ingredients = recipe.Ingredients
             .Select(i =>
             {
-                if (inventoryItems == null)
+                if (reservationTracker == null)
                 {
                     return new RecipeIngredientDto(
                         ProductId: i.ProductId,
@@ -1069,14 +1136,14 @@ public static class RecipeEndpoints
                         AvailableQuantity: 0m);
                 }
 
-                var matchingBatches = inventoryItems
-                    .Where(inv => inv.ProductId == i.ProductId ||
-                                  (inv.Product != null && i.Product != null &&
-                                   string.Equals(inv.Product.Name, i.Product.Name, StringComparison.OrdinalIgnoreCase)))
-                    .ToList();
+                var (availableQty, hasExpiring) = reservationTracker.CheckAndReserve(
+                    i.ProductId,
+                    i.Product?.Name,
+                    i.Unit,
+                    i.Quantity,
+                    reserve: false);
 
-                var availableQty = matchingBatches.Sum(b => b.Quantity);
-                if (matchingBatches.Any(b => (b.ExpiresAt - now).TotalHours <= 72))
+                if (hasExpiring)
                 {
                     expiringCount++;
                 }
@@ -1107,19 +1174,37 @@ public static class RecipeEndpoints
             ExpiringIngredientsCount: expiringCount);
     }
 
-    private static PlannedRecipeDto ToPlannedRecipeDto(PlannedRecipe planned, List<InventoryItem> inventoryItems)
+    private static List<PlannedRecipeDto> ToPlannedRecipeDtos(
+        List<PlannedRecipe> plannedRecipes,
+        List<InventoryItem> inventoryItems)
+    {
+        var tracker = new InventoryReservationTracker(inventoryItems);
+        var dtosById = new Dictionary<Guid, PlannedRecipeDto>(plannedRecipes.Count);
+
+        var chronological = plannedRecipes
+            .OrderBy(p => p.PlannedDate ?? DateTime.MaxValue)
+            .ThenBy(p => p.CreatedAt);
+
+        foreach (var planned in chronological)
+        {
+            dtosById[planned.Id] = ToPlannedRecipeDto(planned, tracker);
+        }
+
+        return plannedRecipes.Select(p => dtosById[p.Id]).ToList();
+    }
+
+    private static PlannedRecipeDto ToPlannedRecipeDto(PlannedRecipe planned, InventoryReservationTracker tracker)
     {
         var ingredients = planned.Recipe.Ingredients
             .Select(i =>
             {
-                var matchingBatches = inventoryItems
-                    .Where(inv => inv.ProductId == i.ProductId ||
-                                  (inv.Product != null && i.Product != null &&
-                                   string.Equals(inv.Product.Name, i.Product.Name, StringComparison.OrdinalIgnoreCase)))
-                    .ToList();
-
-                var availableQty = matchingBatches.Sum(b => b.Quantity);
                 var requiredQty = i.Quantity * planned.Servings;
+                var (availableQty, _) = tracker.CheckAndReserve(
+                    i.ProductId,
+                    i.Product?.Name,
+                    i.Unit,
+                    requiredQty,
+                    reserve: true);
 
                 return new RecipeIngredientDto(
                     ProductId: i.ProductId,
@@ -1147,5 +1232,89 @@ public static class RecipeEndpoints
             Ingredients: ingredients,
             CreatedAt: planned.CreatedAt,
             UpdatedAt: planned.UpdatedAt);
+    }
+
+    private sealed class InventoryReservationTracker
+    {
+        private readonly List<(InventoryItem Item, decimal Remaining)> _batches;
+        private readonly DateTime _now = DateTime.UtcNow;
+
+        public InventoryReservationTracker(IEnumerable<InventoryItem> inventoryItems)
+        {
+            _batches = inventoryItems
+                .Where(i => i.Quantity > 0m)
+                .OrderBy(i => i.ExpiresAt)
+                .Select(i => (i, i.Quantity))
+                .ToList();
+        }
+
+        public (decimal AvailableQuantity, bool HasExpiringBatch) CheckAndReserve(
+            Guid productId,
+            string? productName,
+            string? unit,
+            decimal requiredQuantity,
+            bool reserve)
+        {
+            var targetUnit = string.IsNullOrWhiteSpace(unit) ? "g" : unit.Trim();
+            decimal totalAvailable = 0m;
+            bool hasExpiring = false;
+            decimal remainingToReserve = reserve ? Math.Max(0m, requiredQuantity) : 0m;
+
+            for (int idx = 0; idx < _batches.Count; idx++)
+            {
+                var (item, rem) = _batches[idx];
+                if (rem <= 0m)
+                    continue;
+
+                var matches = item.ProductId == productId ||
+                    (item.Product != null && !string.IsNullOrWhiteSpace(productName) &&
+                     string.Equals(item.Product.Name, productName, StringComparison.OrdinalIgnoreCase));
+
+                if (!matches)
+                    continue;
+
+                if (!ShoppingListEndpoints.TryConvertQuantity(rem, item.Unit, targetUnit, out var availableInTargetUnit))
+                    continue;
+
+                totalAvailable += availableInTargetUnit;
+                if ((item.ExpiresAt - _now).TotalHours <= 72)
+                {
+                    hasExpiring = true;
+                }
+
+                if (reserve && remainingToReserve > 0m)
+                {
+                    var takeInTargetUnit = Math.Min(availableInTargetUnit, remainingToReserve);
+                    if (ShoppingListEndpoints.TryConvertQuantity(takeInTargetUnit, targetUnit, item.Unit, out var takeInBatchUnit))
+                    {
+                        var updatedRem = Math.Max(0m, rem - takeInBatchUnit);
+                        _batches[idx] = (item, updatedRem);
+                        remainingToReserve -= takeInTargetUnit;
+                    }
+                }
+            }
+
+            return (Math.Round(totalAvailable, 2), hasExpiring);
+        }
+
+        public void ReservePlannedRecipes(IEnumerable<PlannedRecipe> plannedRecipes)
+        {
+            var ordered = plannedRecipes
+                .OrderBy(p => p.PlannedDate ?? DateTime.MaxValue)
+                .ThenBy(p => p.CreatedAt);
+
+            foreach (var planned in ordered)
+            {
+                if (planned.Recipe?.Ingredients == null)
+                    continue;
+
+                var servings = planned.Servings > 0 ? planned.Servings : 1;
+                foreach (var ing in planned.Recipe.Ingredients)
+                {
+                    var requiredQty = ing.Quantity * servings;
+                    CheckAndReserve(ing.ProductId, ing.Product?.Name, ing.Unit, requiredQty, reserve: true);
+                }
+            }
+        }
     }
 }

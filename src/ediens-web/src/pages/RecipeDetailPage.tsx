@@ -8,15 +8,15 @@ import {
 } from '../api/client';
 import {
   getRecipeById,
+  getPlannedRecipes,
   addPlannedRecipe,
+  updatePlannedRecipe,
   deleteRecipe,
   RecipeWithMeta,
 } from '../api/recipesAndPlanning';
-import { MEAL_TYPES } from '../features/recipes/RecipeCard';
 import { MissingIngredientsModal } from '../features/recipes/MissingIngredientsModal';
 import { RecipeFormModal } from '../features/recipes/RecipeFormModal';
 import { Button } from '../components/ui/Button';
-import { Badge } from '../components/ui/Badge';
 import {
   ArrowLeft,
   Clock,
@@ -57,7 +57,9 @@ export function RecipeDetailPage({
   const [error, setError] = useState<string | null>(null);
 
   const [servings, setServings] = useState<number>(1);
-  const [mealType, setMealType] = useState<string>('Dinner');
+  const [plannedServings, setPlannedServings] = useState<number>(isPlanned ? 1 : 0);
+  const [plannedItemId, setPlannedItemId] = useState<string | null>(null);
+  const [isUpdatingPlanned, setIsUpdatingPlanned] = useState<boolean>(false);
   const [isAddingToPlan, setIsAddingToPlan] = useState<boolean>(false);
   const [isCooking, setIsCooking] = useState<boolean>(false);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
@@ -71,9 +73,19 @@ export function RecipeDetailPage({
   const loadRecipe = useCallback(async () => {
     setIsLoading((prev) => prev || !recipe);
     setError(null);
+    const hid = getActiveHouseholdId();
     try {
-      const data = await getRecipeById(recipeId, getActiveHouseholdId());
+      const [data, plannedList] = await Promise.all([
+        getRecipeById(recipeId, hid),
+        getPlannedRecipes(hid).catch(() => []),
+      ]);
       setRecipe(data);
+      const match = plannedList.find((p) => p.recipeId === recipeId);
+      setPlannedItemId(match ? match.id : null);
+      setPlannedServings(match ? match.servings : 0);
+      if (match && match.servings > 0) {
+        setServings(match.servings);
+      }
     } catch (err: unknown) {
       const msg =
         err instanceof EdiensApiError
@@ -95,17 +107,45 @@ export function RecipeDetailPage({
     loadRecipe();
   }, [recipeId, initialRecipe, loadRecipe]);
 
+  const handleChangeServings = async (delta: number) => {
+    const nextServings = Math.max(1, Math.min(10, servings + delta));
+    if (nextServings === servings) return;
+    setServings(nextServings);
+
+    if (plannedItemId) {
+      setIsUpdatingPlanned(true);
+      try {
+        await updatePlannedRecipe(plannedItemId, { servings: nextServings }, getActiveHouseholdId());
+        setPlannedServings(nextServings);
+        window.dispatchEvent(new CustomEvent('ediens:planned-updated'));
+        window.dispatchEvent(new CustomEvent('ediens:refresh-data'));
+        onRecipeChanged?.();
+      } catch (err: unknown) {
+        const msg =
+          err instanceof EdiensApiError
+            ? err.problem?.detail || err.message
+            : 'Не вдалося оновити кількість порцій у плані';
+        onShowToast('Помилка', msg, 'error');
+      } finally {
+        setIsUpdatingPlanned(false);
+      }
+    }
+  };
+
   const handleAddToPlan = async () => {
     if (!recipe) return;
     setIsAddingToPlan(true);
     try {
-      await addPlannedRecipe(recipe.id, servings, getActiveHouseholdId());
+      const created = await addPlannedRecipe(recipe.id, servings, getActiveHouseholdId());
+      setPlannedItemId(created.id);
+      setPlannedServings(created.servings ?? servings);
       onShowToast(
         'Додано в план',
         `Страву «${recipe.title}» (${servings} порц.) додано до плану. Бракуючі інгредієнти автоматично синхронізовано зі списком покупок.`,
         'success'
       );
       window.dispatchEvent(new CustomEvent('ediens:refresh-data'));
+      window.dispatchEvent(new CustomEvent('ediens:planned-updated'));
       onRecipeChanged?.();
     } catch (err: unknown) {
       const msg =
@@ -126,23 +166,16 @@ export function RecipeDetailPage({
       const result = await ediensApi.recipes.cookRecipe(recipe.id, {
         householdId: hid,
         servings,
-        mealType,
+        mealType: 'Dinner',
       });
 
-      const mealTypeMap: Record<string, string> = {
-        Breakfast: 'Сніданок',
-        Lunch: 'Обід',
-        Dinner: 'Вечеря',
-        Snack: 'Перекус',
-      };
-      const mealTypeLabel = mealTypeMap[result.mealType || mealType] || result.mealType || mealType;
       const actualServings = result.servingsCooked || servings;
-      const calories = result.loggedMacros?.calories ?? Math.round(recipe.totalCalories * servings);
-      const protein = result.loggedMacros?.protein ?? Number((recipe.totalProtein * servings).toFixed(1));
+      const calories = result.loggedMacros?.calories ?? Math.round(baseCalories * servings);
+      const protein = result.loggedMacros?.protein ?? Number((baseProtein * servings).toFixed(1));
 
       onShowToast(
         '1-Click Cook виконано!',
-        `Страву «${recipe.title}» (${actualServings} порц., ${mealTypeLabel}) успішно приготовано! Списано запаси за FEFO, а КБЖВ (+${calories} ккал, +${protein}г білка) додано до щоденника.`,
+        `Страву «${recipe.title}» (${actualServings} порц.) успішно приготовано! Списано запаси за FEFO, а КБЖВ (+${calories} ккал, +${protein}г білка) додано до щоденника.`,
         'success'
       );
 
@@ -249,12 +282,19 @@ export function RecipeDetailPage({
     );
   }
 
-  const isUrgent = (recipe.expiringIngredientsCount ?? 0) > 0 && !isPlanned;
+  const isRecipePlanned = plannedServings > 0;
+  const isUrgent = (recipe.expiringIngredientsCount ?? 0) > 0 && !isRecipePlanned;
 
-  const scaledCalories = Math.round(recipe.totalCalories * servings);
-  const scaledProtein = Number((recipe.totalProtein * servings).toFixed(1));
-  const scaledFat = Number((recipe.totalFat * servings).toFixed(1));
-  const scaledCarbs = Number((recipe.totalCarbs * servings).toFixed(1));
+  const rAny = recipe as unknown as Record<string, unknown>;
+  const baseCalories = Number(recipe.totalCalories ?? rAny.calories ?? 0) || 0;
+  const baseProtein = Number(recipe.totalProtein ?? rAny.protein ?? 0) || 0;
+  const baseFat = Number(recipe.totalFat ?? rAny.fat ?? 0) || 0;
+  const baseCarbs = Number(recipe.totalCarbs ?? rAny.carbs ?? 0) || 0;
+
+  const scaledCalories = Math.round(baseCalories * servings);
+  const scaledProtein = Number((baseProtein * servings).toFixed(1));
+  const scaledFat = Number((baseFat * servings).toFixed(1));
+  const scaledCarbs = Number((baseCarbs * servings).toFixed(1));
 
   const computedIngredients = (recipe.ingredients || []).map((ing) => {
     const available =
@@ -320,40 +360,22 @@ export function RecipeDetailPage({
             : 'border-zinc-800 bg-zinc-950/70'
         }`}
       >
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge variant={isAllAvailable ? 'fefo-fresh' : 'fefo-warning'} dot>
-            {isAllAvailable ? '100% в наявності' : `Бракує: ${missingCount}`}
-          </Badge>
-
-          {recipe.prepTimeMinutes > 0 && (
-            <div className="flex items-center gap-1.5 text-xs font-mono text-zinc-300 bg-zinc-900 px-2.5 py-0.5 rounded-full border border-zinc-800">
-              <Clock className="h-3.5 w-3.5 text-sky-400" />
-              <span>{recipe.prepTimeMinutes} хв</span>
-            </div>
-          )}
-
-          {isUrgent && (
+        {isUrgent && (
+          <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-mono font-semibold text-amber-300 bg-amber-950/60 border border-amber-700/60 px-2.5 py-0.5 rounded-full flex items-center gap-1.5">
               <Sparkles className="h-3.5 w-3.5 text-amber-400" />
               Терміново: продукти псуються ({recipe.expiringIngredientsCount})
             </span>
-          )}
-
-          {isPlanned && (
-            <span className="text-xs font-mono font-medium text-emerald-300 bg-emerald-950/50 border border-emerald-800/60 px-2.5 py-0.5 rounded-full flex items-center gap-1.5">
-              <CalendarCheck className="h-3.5 w-3.5 text-emerald-400" />
-              У плані
-            </span>
-          )}
-        </div>
+          </div>
+        )}
 
         <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white flex items-center gap-3">
           <ChefHat className="h-7 w-7 text-amber-400 shrink-0" />
           <span>{recipe.title}</span>
         </h1>
 
-        {/* Servings (1..10) & Meal Type Selector */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 p-3.5 rounded-xl bg-zinc-900/60 border border-zinc-800/80">
+        {/* Servings (1..10) & Planned Tag */}
+        <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-zinc-900/60 border border-zinc-800/80">
           <div className="flex items-center justify-between sm:justify-start gap-3">
             <div className="flex items-center gap-2 text-sm text-zinc-300">
               <Users className="h-4 w-4 text-sky-400" />
@@ -362,8 +384,8 @@ export function RecipeDetailPage({
             <div className="flex items-center gap-1.5 bg-zinc-950 rounded-lg border border-zinc-800 p-1">
               <button
                 type="button"
-                onClick={() => setServings((s) => Math.max(1, s - 1))}
-                disabled={servings <= 1}
+                onClick={() => handleChangeServings(-1)}
+                disabled={isUpdatingPlanned || servings <= 1}
                 aria-label="Зменшити порції"
                 className="h-7 w-7 rounded flex items-center justify-center text-zinc-300 hover:text-white hover:bg-zinc-800 disabled:opacity-30 transition-colors"
               >
@@ -374,8 +396,8 @@ export function RecipeDetailPage({
               </span>
               <button
                 type="button"
-                onClick={() => setServings((s) => Math.min(10, s + 1))}
-                disabled={servings >= 10}
+                onClick={() => handleChangeServings(1)}
+                disabled={isUpdatingPlanned || servings >= 10}
                 aria-label="Збільшити порції"
                 className="h-7 w-7 rounded flex items-center justify-center text-zinc-300 hover:text-white hover:bg-zinc-800 disabled:opacity-30 transition-colors"
               >
@@ -384,22 +406,12 @@ export function RecipeDetailPage({
             </div>
           </div>
 
-          <div className="flex items-center gap-1 bg-zinc-950 p-1 rounded-lg border border-zinc-800 text-xs">
-            {MEAL_TYPES.map((t) => (
-              <button
-                key={t.value}
-                type="button"
-                onClick={() => setMealType(t.value)}
-                className={`flex-1 py-1.5 px-2 rounded font-medium text-center transition-all ${
-                  mealType === t.value
-                    ? 'bg-zinc-800 text-white shadow-sm border border-zinc-700/80 font-semibold'
-                    : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/40'
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
+          {isRecipePlanned && (
+            <span className="text-xs font-mono font-medium text-emerald-300 bg-emerald-950/50 border border-emerald-800/60 px-2.5 py-1 rounded-full flex items-center gap-1.5">
+              <CalendarCheck className="h-3.5 w-3.5 text-emerald-400" />
+              У плані
+            </span>
+          )}
         </div>
 
         {/* Full КБЖВ Grid */}
@@ -424,16 +436,18 @@ export function RecipeDetailPage({
 
         {/* Primary Actions */}
         <div className="flex flex-wrap items-center gap-3 pt-1">
-          <Button
-            variant="outline"
-            size="md"
-            loading={isAddingToPlan}
-            icon={<CalendarPlus className="h-4 w-4 text-emerald-400" />}
-            onClick={handleAddToPlan}
-            className="border-emerald-800/60 text-emerald-300 hover:bg-emerald-950/40"
-          >
-            Додати в план
-          </Button>
+          {!isRecipePlanned && (
+            <Button
+              variant="outline"
+              size="md"
+              loading={isAddingToPlan}
+              icon={<CalendarPlus className="h-4 w-4 text-emerald-400" />}
+              onClick={handleAddToPlan}
+              className="border-emerald-800/60 text-emerald-300 hover:bg-emerald-950/40"
+            >
+              Додати в план
+            </Button>
+          )}
 
           <Button
             variant={isAllAvailable ? 'default' : 'secondary'}
@@ -507,9 +521,17 @@ export function RecipeDetailPage({
 
         {/* Instructions */}
         <div className="lg:col-span-3 rounded-xl border border-zinc-800 bg-zinc-950/70 p-5 space-y-4">
-          <h2 className="text-base font-semibold text-white">
-            Інструкція приготування
-          </h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-base font-semibold text-white">
+              Інструкція приготування
+            </h2>
+            {recipe.prepTimeMinutes > 0 && (
+              <div className="flex items-center gap-1.5 text-xs font-mono text-zinc-300 bg-zinc-900 px-2.5 py-0.5 rounded-full border border-zinc-800">
+                <Clock className="h-3.5 w-3.5 text-sky-400" />
+                <span>{recipe.prepTimeMinutes} хв</span>
+              </div>
+            )}
+          </div>
           <div className="p-4 rounded-xl bg-zinc-900/50 border border-zinc-800/70 text-sm text-zinc-300 whitespace-pre-line leading-relaxed">
             {recipe.instructions || 'Інструкція не вказана.'}
           </div>
