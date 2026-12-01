@@ -16,6 +16,13 @@ public record ShoppingListSyncRequest(
     [property: JsonPropertyName("clientChanges")] List<ShoppingListClientChange> ClientChanges
 );
 
+public record AddShoppingListItemRequest(
+    [property: JsonPropertyName("productName")] string ProductName,
+    [property: JsonPropertyName("quantity")] decimal Quantity,
+    [property: JsonPropertyName("unit")] string Unit = "pcs",
+    [property: JsonPropertyName("productId")] Guid? ProductId = null
+);
+
 public record ShoppingListItemResponse(
     [property: JsonPropertyName("id")] Guid Id,
     [property: JsonPropertyName("productName")] string ProductName,
