@@ -35,61 +35,71 @@ public static class ShoppingListEndpoints
                     householdId: id);
             }
 
+            var householdItems = await db.ShoppingListItems
+                .Where(s => s.HouseholdId == id)
+                .ToListAsync(ct);
+
+            var hasConsolidated = ConsolidateDuplicateShoppingItems(db, householdItems);
+
             if (request.ClientChanges != null)
             {
-                var unpurchasedItems = await db.ShoppingListItems
-                    .Where(s => s.HouseholdId == id && !s.IsPurchased)
-                    .ToListAsync(ct);
-
                 foreach (var change in request.ClientChanges)
                 {
                     if (string.IsNullOrWhiteSpace(change.ProductName) || change.Quantity <= 0)
                         continue;
 
-                    var existing = db.ShoppingListItems.Local
-                        .FirstOrDefault(s => s.Id == change.Id && s.HouseholdId == id)
-                        ?? await db.ShoppingListItems
-                            .FirstOrDefaultAsync(s => s.Id == change.Id && s.HouseholdId == id, ct);
-
+                    var trimmedName = change.ProductName.Trim();
+                    var normalizedUnit = string.IsNullOrWhiteSpace(change.Unit) ? "pcs" : change.Unit.Trim();
                     var clientTime = change.ClientUpdatedAt.ToUniversalTime();
+
+                    var existing = householdItems.FirstOrDefault(s => s.Id == change.Id);
 
                     if (existing != null)
                     {
                         // Last-Write-Wins конфліктне злиття на базі часових міток
                         if (clientTime >= existing.UpdatedAt)
                         {
-                            existing.ProductName = change.ProductName.Trim();
-                            existing.Quantity = change.Quantity;
-                            existing.Unit = change.Unit;
-                            existing.IsPurchased = change.IsPurchased;
-                            existing.UpdatedAt = clientTime;
-                            existing.Version += 1;
+                            var collision = FindMatchingShoppingItem(
+                                householdItems,
+                                trimmedName,
+                                normalizedUnit,
+                                change.IsPurchased,
+                                change.Quantity,
+                                out var convertedQty,
+                                excludeId: existing.Id);
+
+                            if (collision != null)
+                            {
+                                collision.Quantity += convertedQty;
+                                collision.UpdatedAt = clientTime;
+                                collision.Version += 1;
+                                db.ShoppingListItems.Remove(existing);
+                                householdItems.Remove(existing);
+                            }
+                            else
+                            {
+                                existing.ProductName = trimmedName;
+                                existing.Quantity = change.Quantity;
+                                existing.Unit = normalizedUnit;
+                                existing.IsPurchased = change.IsPurchased;
+                                existing.UpdatedAt = clientTime;
+                                existing.Version += 1;
+                            }
                         }
                     }
                     else
                     {
-                        var normalizedName = NormalizeKeyPart(change.ProductName);
-                        var normalizedUnit = NormalizeKeyPart(change.Unit);
-
-                        ShoppingListItem? existingMatch = null;
-                        if (!change.IsPurchased)
-                        {
-                            existingMatch = unpurchasedItems.FirstOrDefault(s =>
-                                !s.IsPurchased &&
-                                s.HouseholdId == id &&
-                                NormalizeKeyPart(s.ProductName) == normalizedName &&
-                                NormalizeKeyPart(s.Unit) == normalizedUnit)
-                                ?? db.ShoppingListItems.Local.FirstOrDefault(s =>
-                                    db.Entry(s).State != EntityState.Deleted &&
-                                    !s.IsPurchased &&
-                                    s.HouseholdId == id &&
-                                    NormalizeKeyPart(s.ProductName) == normalizedName &&
-                                    NormalizeKeyPart(s.Unit) == normalizedUnit);
-                        }
+                        var existingMatch = FindMatchingShoppingItem(
+                            householdItems,
+                            trimmedName,
+                            normalizedUnit,
+                            change.IsPurchased,
+                            change.Quantity,
+                            out var convertedQty);
 
                         if (existingMatch != null)
                         {
-                            existingMatch.Quantity += change.Quantity;
+                            existingMatch.Quantity += convertedQty;
                             existingMatch.UpdatedAt = clientTime;
                             existingMatch.Version += 1;
                         }
@@ -99,9 +109,9 @@ public static class ShoppingListEndpoints
                             {
                                 Id = change.Id == Guid.Empty ? Guid.NewGuid() : change.Id,
                                 HouseholdId = id,
-                                ProductName = change.ProductName.Trim(),
+                                ProductName = trimmedName,
                                 Quantity = change.Quantity,
-                                Unit = change.Unit,
+                                Unit = normalizedUnit,
                                 IsPurchased = change.IsPurchased,
                                 AddedByUserId = userId,
                                 Version = 1,
@@ -109,14 +119,14 @@ public static class ShoppingListEndpoints
                                 UpdatedAt = clientTime
                             };
                             db.ShoppingListItems.Add(newItem);
-                            if (!newItem.IsPurchased)
-                            {
-                                unpurchasedItems.Add(newItem);
-                            }
+                            householdItems.Add(newItem);
                         }
                     }
                 }
+            }
 
+            if (hasConsolidated || (request.ClientChanges != null && request.ClientChanges.Count > 0))
+            {
                 await db.SaveChangesAsync(ct);
             }
 
@@ -188,6 +198,98 @@ public static class ShoppingListEndpoints
         })
         .WithName("GetShoppingList")
         .WithSummary("Отримати поточний список покупок домогосподарства");
+
+        // 2b. POST /api/v1/households/{id}/shopping-list/items
+        group.MapPost("/items", async (
+            Guid id,
+            AddShoppingListItemRequest request,
+            HttpContext context,
+            EdiensDbContext db,
+            CancellationToken ct) =>
+        {
+            var userId = UserContext.GetCurrentUserId(context);
+
+            if (!await HouseholdAccessValidator.IsMemberAsync(db, id, userId, ct))
+            {
+                return EdiensResults.Forbidden(
+                    context.Request.Path,
+                    $"The authenticated user is not a registered member of household '{id}'.",
+                    householdId: id);
+            }
+
+            if (string.IsNullOrWhiteSpace(request.ProductName) || request.Quantity <= 0)
+            {
+                return EdiensResults.ValidationProblem(
+                    context.Request.Path,
+                    errors: new Dictionary<string, string[]>
+                    {
+                        ["productName"] = string.IsNullOrWhiteSpace(request.ProductName)
+                            ? new[] { "Product name is required." }
+                            : Array.Empty<string>(),
+                        ["quantity"] = request.Quantity <= 0
+                            ? new[] { "Quantity must be greater than zero." }
+                            : Array.Empty<string>()
+                    });
+            }
+
+            var householdItems = await db.ShoppingListItems
+                .Where(s => s.HouseholdId == id)
+                .ToListAsync(ct);
+
+            ConsolidateDuplicateShoppingItems(db, householdItems);
+
+            var trimmedName = request.ProductName.Trim();
+            var normalizedUnit = string.IsNullOrWhiteSpace(request.Unit) ? "pcs" : request.Unit.Trim();
+            var now = DateTime.UtcNow;
+
+            var existingMatch = FindMatchingShoppingItem(
+                householdItems,
+                trimmedName,
+                normalizedUnit,
+                isPurchased: false,
+                request.Quantity,
+                out var convertedQty);
+
+            ShoppingListItem resultItem;
+            if (existingMatch != null)
+            {
+                existingMatch.Quantity += convertedQty;
+                existingMatch.ProductId ??= request.ProductId;
+                existingMatch.UpdatedAt = now;
+                existingMatch.Version += 1;
+                resultItem = existingMatch;
+            }
+            else
+            {
+                resultItem = new ShoppingListItem
+                {
+                    Id = Guid.NewGuid(),
+                    HouseholdId = id,
+                    ProductId = request.ProductId,
+                    ProductName = trimmedName,
+                    Quantity = request.Quantity,
+                    Unit = normalizedUnit,
+                    IsPurchased = false,
+                    AddedByUserId = userId,
+                    Version = 1,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                };
+                db.ShoppingListItems.Add(resultItem);
+            }
+
+            await db.SaveChangesAsync(ct);
+
+            return Results.Ok(new ShoppingListItemResponse(
+                Id: resultItem.Id,
+                ProductName: resultItem.ProductName,
+                Quantity: resultItem.Quantity,
+                Unit: resultItem.Unit,
+                IsPurchased: resultItem.IsPurchased,
+                UpdatedAt: resultItem.UpdatedAt));
+        })
+        .WithName("AddShoppingListItem")
+        .WithSummary("Додати товар до списку покупок із перевіркою дублікатів та сумуванням кількості");
 
         // 3. DELETE /api/v1/households/{id}/shopping-list/items/{itemId}
         group.MapDelete("/items/{itemId:guid}", async (
@@ -575,32 +677,27 @@ public static class ShoppingListEndpoints
     {
         var (_, plannedNeeds) = await BuildPlannedNeedsAsync(db, householdId, ct);
 
-        var unpurchasedItems = await db.ShoppingListItems
-            .Where(s => s.HouseholdId == householdId && !s.IsPurchased)
+        var householdItems = await db.ShoppingListItems
+            .Where(s => s.HouseholdId == householdId)
             .ToListAsync(ct);
+
+        ConsolidateDuplicateShoppingItems(db, householdItems);
 
         var now = DateTime.UtcNow;
 
         foreach (var need in plannedNeeds.Where(n => n.MissingFromPlannedQuantity > 0m))
         {
-            var normalizedName = NormalizeKeyPart(need.ProductName);
-            var normalizedUnit = NormalizeKeyPart(need.Unit);
-
-            var existingMatch = unpurchasedItems.FirstOrDefault(s =>
-                !s.IsPurchased &&
-                s.HouseholdId == householdId &&
-                NormalizeKeyPart(s.ProductName) == normalizedName &&
-                NormalizeKeyPart(s.Unit) == normalizedUnit)
-                ?? db.ShoppingListItems.Local.FirstOrDefault(s =>
-                    db.Entry(s).State != EntityState.Deleted &&
-                    !s.IsPurchased &&
-                    s.HouseholdId == householdId &&
-                    NormalizeKeyPart(s.ProductName) == normalizedName &&
-                    NormalizeKeyPart(s.Unit) == normalizedUnit);
+            var existingMatch = FindMatchingShoppingItem(
+                householdItems,
+                need.ProductName,
+                need.Unit,
+                isPurchased: false,
+                need.MissingFromPlannedQuantity,
+                out var convertedMissingQty);
 
             if (existingMatch != null)
             {
-                existingMatch.Quantity = Math.Max(existingMatch.Quantity, need.MissingFromPlannedQuantity);
+                existingMatch.Quantity = Math.Max(existingMatch.Quantity, convertedMissingQty);
                 existingMatch.ProductId ??= need.ProductId;
                 existingMatch.UpdatedAt = now;
                 existingMatch.Version += 1;
@@ -612,7 +709,7 @@ public static class ShoppingListEndpoints
                     Id = Guid.NewGuid(),
                     HouseholdId = householdId,
                     ProductId = need.ProductId,
-                    ProductName = need.ProductName,
+                    ProductName = need.ProductName.Trim(),
                     Quantity = need.MissingFromPlannedQuantity,
                     Unit = need.Unit,
                     IsPurchased = false,
@@ -622,11 +719,73 @@ public static class ShoppingListEndpoints
                     UpdatedAt = now
                 };
                 db.ShoppingListItems.Add(newItem);
-                unpurchasedItems.Add(newItem);
+                householdItems.Add(newItem);
             }
         }
 
         await db.SaveChangesAsync(ct);
+    }
+
+    private static ShoppingListItem? FindMatchingShoppingItem(
+        IEnumerable<ShoppingListItem> items,
+        string productName,
+        string unit,
+        bool isPurchased,
+        decimal incomingQuantity,
+        out decimal convertedQuantity,
+        Guid? excludeId = null)
+    {
+        var normalizedName = NormalizeKeyPart(productName);
+
+        foreach (var item in items)
+        {
+            if (excludeId.HasValue && item.Id == excludeId.Value)
+                continue;
+            if (item.IsPurchased != isPurchased)
+                continue;
+            if (NormalizeKeyPart(item.ProductName) != normalizedName)
+                continue;
+            if (TryConvertQuantity(incomingQuantity, unit, item.Unit, out convertedQuantity))
+                return item;
+        }
+
+        convertedQuantity = incomingQuantity;
+        return null;
+    }
+
+    private static bool ConsolidateDuplicateShoppingItems(
+        EdiensDbContext db,
+        List<ShoppingListItem> items)
+    {
+        var changed = false;
+        var canonicalItems = new List<ShoppingListItem>();
+
+        foreach (var item in items.OrderByDescending(i => i.UpdatedAt).ToList())
+        {
+            var match = FindMatchingShoppingItem(
+                canonicalItems,
+                item.ProductName,
+                item.Unit,
+                item.IsPurchased,
+                item.Quantity,
+                out var convertedQty);
+
+            if (match != null)
+            {
+                match.Quantity += convertedQty;
+                match.ProductId ??= item.ProductId;
+                match.Version += 1;
+                db.ShoppingListItems.Remove(item);
+                items.Remove(item);
+                changed = true;
+            }
+            else
+            {
+                canonicalItems.Add(item);
+            }
+        }
+
+        return changed;
     }
 
     private static string NormalizeKeyPart(string? value) =>
