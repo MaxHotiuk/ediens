@@ -544,13 +544,28 @@ export function HomePage({
             </Badge>
           </div>
 
-          <div className="w-full sm:w-64">
-            <Input
-              placeholder="Пошук серед рецептів..."
-              prefixIcon={<Search className="h-4 w-4" />}
-              value={recipeSearch}
-              onChange={(e) => setRecipeSearch(e.target.value)}
-            />
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
+            <Button
+              variant="default"
+              size="sm"
+              icon={<Plus className="h-3.5 w-3.5 text-zinc-950" />}
+              onClick={() => {
+                setEditingRecipe(null);
+                setIsFormModalOpen(true);
+              }}
+              className="text-xs shrink-0"
+            >
+              Додати рецепт
+            </Button>
+
+            <div className="w-full sm:w-64">
+              <Input
+                placeholder="Пошук серед рецептів..."
+                prefixIcon={<Search className="h-4 w-4" />}
+                value={recipeSearch}
+                onChange={(e) => setRecipeSearch(e.target.value)}
+              />
+            </div>
           </div>
         </div>
 
