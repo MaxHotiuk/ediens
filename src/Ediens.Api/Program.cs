@@ -234,6 +234,8 @@ try
                         );
                         CREATE INDEX IF NOT EXISTS idx_planned_recipes_household_recipe
                             ON planned_recipes ("HouseholdId", "RecipeId");
+                        ALTER TABLE shopping_list_items
+                            ADD COLUMN IF NOT EXISTS "PlannedQuantity" numeric(10,2) NOT NULL DEFAULT 0;
                         """);
                 }
 

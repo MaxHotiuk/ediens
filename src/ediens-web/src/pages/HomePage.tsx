@@ -105,16 +105,33 @@ export function HomePage({
         setCatalogRecipes(catalogRes.value);
       }
 
+      const normalizeRec = (r: RecipeWithMeta): RecipeWithMeta => {
+        const raw = r as unknown as Record<string, unknown>;
+        const resolvedId = r.id || (raw.recipeId as string) || '';
+        return {
+          ...r,
+          id: resolvedId,
+          totalCalories: Number(r.totalCalories ?? raw.calories ?? 0) || 0,
+          totalProtein: Number(r.totalProtein ?? raw.protein ?? 0) || 0,
+          totalFat: Number(r.totalFat ?? raw.fat ?? 0) || 0,
+          totalCarbs: Number(r.totalCarbs ?? raw.carbs ?? 0) || 0,
+          ingredients: Array.isArray(r.ingredients) ? r.ingredients : [],
+        };
+      };
+
       const mergedRecs = new Map<string, RecipeWithMeta>();
       if (recsRes.status === 'fulfilled') {
         for (const r of recsRes.value) {
-          mergedRecs.set(r.id, r as RecipeWithMeta);
+          const norm = normalizeRec(r as RecipeWithMeta);
+          if (norm.id) mergedRecs.set(norm.id, norm);
         }
       }
       if (expiringRes.status === 'fulfilled') {
         for (const r of expiringRes.value) {
-          const existing = mergedRecs.get(r.id);
-          mergedRecs.set(r.id, existing ? { ...existing, ...r } : r);
+          const norm = normalizeRec(r);
+          if (!norm.id) continue;
+          const existing = mergedRecs.get(norm.id);
+          mergedRecs.set(norm.id, existing ? { ...existing, ...norm } : norm);
         }
       }
       setRecommendedRecipes(Array.from(mergedRecs.values()));

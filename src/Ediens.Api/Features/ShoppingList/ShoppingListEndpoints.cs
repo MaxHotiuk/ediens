@@ -80,6 +80,7 @@ public static class ShoppingListEndpoints
                             {
                                 existing.ProductName = trimmedName;
                                 existing.Quantity = change.Quantity;
+                                existing.PlannedQuantity = Math.Min(existing.PlannedQuantity, change.Quantity);
                                 existing.Unit = normalizedUnit;
                                 existing.IsPurchased = change.IsPurchased;
                                 existing.UpdatedAt = clientTime;
@@ -684,6 +685,7 @@ public static class ShoppingListEndpoints
         ConsolidateDuplicateShoppingItems(db, householdItems);
 
         var now = DateTime.UtcNow;
+        var matchedItemIds = new HashSet<Guid>();
 
         foreach (var need in plannedNeeds.Where(n => n.MissingFromPlannedQuantity > 0m))
         {
@@ -697,10 +699,20 @@ public static class ShoppingListEndpoints
 
             if (existingMatch != null)
             {
-                existingMatch.Quantity = Math.Max(existingMatch.Quantity, convertedMissingQty);
+                if (existingMatch.PlannedQuantity <= 0m)
+                {
+                    existingMatch.Quantity = Math.Max(existingMatch.Quantity, convertedMissingQty);
+                }
+                else
+                {
+                    var manualQty = Math.Max(0m, existingMatch.Quantity - existingMatch.PlannedQuantity);
+                    existingMatch.Quantity = manualQty + convertedMissingQty;
+                }
+                existingMatch.PlannedQuantity = convertedMissingQty;
                 existingMatch.ProductId ??= need.ProductId;
                 existingMatch.UpdatedAt = now;
                 existingMatch.Version += 1;
+                matchedItemIds.Add(existingMatch.Id);
             }
             else
             {
@@ -711,6 +723,7 @@ public static class ShoppingListEndpoints
                     ProductId = need.ProductId,
                     ProductName = need.ProductName.Trim(),
                     Quantity = need.MissingFromPlannedQuantity,
+                    PlannedQuantity = need.MissingFromPlannedQuantity,
                     Unit = need.Unit,
                     IsPurchased = false,
                     AddedByUserId = userId,
@@ -720,6 +733,28 @@ public static class ShoppingListEndpoints
                 };
                 db.ShoppingListItems.Add(newItem);
                 householdItems.Add(newItem);
+                matchedItemIds.Add(newItem.Id);
+            }
+        }
+
+        // Зменшуємо або видаляємо позиції, які були додані/збільшені через заплановані рецепти,
+        // але більше не потрібні (після видалення рецепта, зменшення порцій або поповнення запасів).
+        foreach (var item in householdItems
+            .Where(i => !i.IsPurchased && i.PlannedQuantity > 0m && !matchedItemIds.Contains(i.Id))
+            .ToList())
+        {
+            var manualQty = Math.Max(0m, item.Quantity - item.PlannedQuantity);
+            if (manualQty <= 0m)
+            {
+                db.ShoppingListItems.Remove(item);
+                householdItems.Remove(item);
+            }
+            else
+            {
+                item.Quantity = manualQty;
+                item.PlannedQuantity = 0m;
+                item.UpdatedAt = now;
+                item.Version += 1;
             }
         }
 
@@ -773,6 +808,10 @@ public static class ShoppingListEndpoints
             if (match != null)
             {
                 match.Quantity += convertedQty;
+                if (TryConvertQuantity(item.PlannedQuantity, item.Unit, match.Unit, out var convertedPlannedQty))
+                {
+                    match.PlannedQuantity += convertedPlannedQty;
+                }
                 match.ProductId ??= item.ProductId;
                 match.Version += 1;
                 db.ShoppingListItems.Remove(item);
@@ -791,7 +830,7 @@ public static class ShoppingListEndpoints
     private static string NormalizeKeyPart(string? value) =>
         (value ?? string.Empty).Trim().ToLowerInvariant();
 
-    private static bool TryConvertQuantity(decimal quantity, string? fromUnit, string? toUnit, out decimal converted)
+    internal static bool TryConvertQuantity(decimal quantity, string? fromUnit, string? toUnit, out decimal converted)
     {
         var from = NormalizeKeyPart(fromUnit);
         var to = NormalizeKeyPart(toUnit);
