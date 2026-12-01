@@ -31,7 +31,8 @@ export interface RecipeShortfallItem {
 
 export interface RecipeCardProps {
   recipe: Recipe;
-  onCook: (recipe: Recipe, servings: number, mealType: string) => Promise<void> | void;
+  variant?: 'default' | 'compact';
+  onCook?: (recipe: Recipe, servings: number, mealType: string) => Promise<void> | void;
   onAddShortfall?: (items: RecipeShortfallItem[]) => Promise<void> | void;
   onAddToPlan?: (recipe: Recipe, servings: number) => Promise<void> | void;
   onEdit?: (recipe: Recipe) => void;
@@ -50,6 +51,7 @@ export const MEAL_TYPES = [
 
 export function RecipeCard({
   recipe,
+  variant = 'default',
   onCook,
   onAddToPlan,
   onEdit,
@@ -61,6 +63,7 @@ export function RecipeCard({
   const [servings, setServings] = useState<number>(1);
   const [mealType, setMealType] = useState<string>('Dinner');
   const [showInstructions, setShowInstructions] = useState(false);
+  const [showIngredients, setShowIngredients] = useState(false);
   const [isCooking, setIsCooking] = useState(false);
   const [isAddingToPlan, setIsAddingToPlan] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -101,6 +104,7 @@ export function RecipeCard({
 
   const handleCookClick = async (e: MouseEvent) => {
     e.stopPropagation();
+    if (!onCook) return;
     setIsCooking(true);
     try {
       await onCook(recipe, servings, mealType);
@@ -140,6 +144,127 @@ export function RecipeCard({
   };
 
   const showUrgentHighlight = isUrgent && !isPlanned;
+
+  if (variant === 'compact') {
+    const sortedIngredients = [...computedIngredients].sort((a, b) => {
+      if (a.isAvailable === b.isAvailable) return 0;
+      return a.isAvailable ? -1 : 1;
+    });
+
+    return (
+      <div
+        role={onClick ? 'button' : undefined}
+        tabIndex={onClick ? 0 : undefined}
+        onClick={() => onClick?.(recipe)}
+        onKeyDown={handleCardKeyDown}
+        className={`group rounded-xl border border-zinc-800 bg-zinc-950/70 hover:border-zinc-700 hover:bg-zinc-900/40 p-5 transition-all duration-200 hover:shadow-xl hover:shadow-black/50 flex flex-col justify-between ${
+          onClick ? 'cursor-pointer' : ''
+        }`}
+      >
+        <div className="space-y-4">
+          {/* Title & Planned Indicator */}
+          <div className="flex items-start justify-between gap-2">
+            <h3 className="font-semibold text-zinc-100 text-base tracking-tight group-hover:text-white">
+              {recipe.title}
+            </h3>
+            {isPlanned && (
+              <span className="shrink-0 text-[10px] font-mono font-semibold text-emerald-300 bg-emerald-950/50 border border-emerald-800/60 px-1.5 py-0.5 rounded flex items-center gap-1">
+                <CalendarCheck className="h-2.5 w-2.5 text-emerald-400" />
+                У плані
+              </span>
+            )}
+          </div>
+
+          {/* Macro Pill Ribbon */}
+          <div className="grid grid-cols-4 gap-1.5 p-2 rounded-lg bg-zinc-900/60 border border-zinc-800/60 text-center font-mono text-xs">
+            <div>
+              <div className="text-[10px] text-zinc-500 uppercase">Ккал</div>
+              <div className="font-bold text-amber-400 mt-0.5">{Math.round(recipe.totalCalories)}</div>
+            </div>
+            <div>
+              <div className="text-[10px] text-zinc-500 uppercase">Біл.</div>
+              <div className="font-bold text-sky-300 mt-0.5">{Number(recipe.totalProtein.toFixed(1))}г</div>
+            </div>
+            <div>
+              <div className="text-[10px] text-zinc-500 uppercase">Жир.</div>
+              <div className="font-bold text-rose-300 mt-0.5">{Number(recipe.totalFat.toFixed(1))}г</div>
+            </div>
+            <div>
+              <div className="text-[10px] text-zinc-500 uppercase">Вуг.</div>
+              <div className="font-bold text-emerald-300 mt-0.5">{Number(recipe.totalCarbs.toFixed(1))}г</div>
+            </div>
+          </div>
+
+          {/* Expandable Ingredients List (Available first, then missing) */}
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowIngredients((prev) => !prev);
+              }}
+              className="text-xs text-zinc-400 hover:text-zinc-200 flex items-center gap-1 font-medium transition-colors"
+            >
+              <span>Інгредієнти ({sortedIngredients.length})</span>
+              {showIngredients ? (
+                <ChevronUp className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" />
+              )}
+            </button>
+
+            {showIngredients && (
+              <div className="space-y-1 pt-1 animate-fade-in">
+                {sortedIngredients.map((ing, idx) => (
+                  <div
+                    key={idx}
+                    className="flex items-center justify-between text-xs py-0.5"
+                  >
+                    <div className="flex items-center gap-1.5 text-zinc-300">
+                      {ing.isAvailable ? (
+                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                      ) : (
+                        <AlertCircle className="h-3.5 w-3.5 text-rose-400 shrink-0" />
+                      )}
+                      <span className={ing.isAvailable ? '' : 'text-zinc-400'}>
+                        {ing.productName}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 font-mono text-xs">
+                      <span className={ing.isAvailable ? 'text-zinc-400' : 'text-zinc-300 font-medium'}>
+                        {ing.requiredQuantity} {ing.unit}
+                      </span>
+                      {ing.shortfall > 0 && (
+                        <span className="text-[10px] text-rose-400 bg-rose-950/40 px-1 py-0.2 rounded border border-rose-900/40">
+                          - {ing.shortfall} {ing.unit}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Footer: Only "У план" button */}
+        {onAddToPlan && (
+          <div className="pt-4 mt-4 border-t border-zinc-900 flex items-center justify-end">
+            <Button
+              variant="outline"
+              size="sm"
+              loading={isAddingToPlan}
+              icon={<CalendarPlus className="h-3.5 w-3.5 text-emerald-400" />}
+              onClick={handleAddToPlanClick}
+              className="text-xs border-emerald-800/60 text-emerald-300 hover:bg-emerald-950/40"
+            >
+              У план
+            </Button>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div
