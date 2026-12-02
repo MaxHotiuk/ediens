@@ -465,6 +465,7 @@ export interface PlannedRecipeItem {
   notes?: string | null;
   ingredients: PlannedRecipeIngredientStatus[];
   chosenIngredients?: ChosenIngredientSelection[] | null;
+  optionalOrChosenIngredients?: string[] | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -484,6 +485,17 @@ export interface UpdatePlannedRecipeRequest {
   chosenIngredients?: ChosenIngredientSelection[] | null;
 }
 
+export interface PreparedDishUsedIngredient {
+  recipeIngredientId: string;
+  productId: string;
+  productName: string;
+  quantity: number;
+  unit: MeasurementUnit | string;
+  isOptional: boolean;
+  isVariant: boolean;
+  optionGroupKey?: string | null;
+}
+
 export interface PreparedDishDto {
   id: string;
   householdId: string;
@@ -496,6 +508,8 @@ export interface PreparedDishDto {
   fatPerServing: number;
   carbsPerServing: number;
   chosenIngredients: ChosenIngredientSelection[];
+  usedIngredients?: PreparedDishUsedIngredient[] | null;
+  optionalOrChosenIngredients?: string[] | null;
   preparedAt: string;
   expiresAt: string;
   preparedByUserId?: string | null;

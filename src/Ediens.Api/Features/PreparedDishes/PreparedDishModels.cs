@@ -3,6 +3,17 @@ using Ediens.Api.Features.Recipes;
 
 namespace Ediens.Api.Features.PreparedDishes;
 
+public record PreparedDishUsedIngredientDto(
+    [property: JsonPropertyName("recipeIngredientId")] Guid RecipeIngredientId,
+    [property: JsonPropertyName("productId")] Guid ProductId,
+    [property: JsonPropertyName("productName")] string ProductName,
+    [property: JsonPropertyName("quantity")] decimal Quantity,
+    [property: JsonPropertyName("unit")] string Unit,
+    [property: JsonPropertyName("isOptional")] bool IsOptional,
+    [property: JsonPropertyName("isVariant")] bool IsVariant,
+    [property: JsonPropertyName("optionGroupKey")] string? OptionGroupKey
+);
+
 public record PreparedDishDto(
     [property: JsonPropertyName("id")] Guid Id,
     [property: JsonPropertyName("householdId")] Guid HouseholdId,
@@ -17,7 +28,9 @@ public record PreparedDishDto(
     [property: JsonPropertyName("chosenIngredients")] List<ChosenIngredientSelection> ChosenIngredients,
     [property: JsonPropertyName("preparedAt")] DateTime PreparedAt,
     [property: JsonPropertyName("expiresAt")] DateTime ExpiresAt,
-    [property: JsonPropertyName("preparedByUserId")] Guid? PreparedByUserId
+    [property: JsonPropertyName("preparedByUserId")] Guid? PreparedByUserId,
+    [property: JsonPropertyName("usedIngredients")] List<PreparedDishUsedIngredientDto>? UsedIngredients = null,
+    [property: JsonPropertyName("optionalOrChosenIngredients")] List<string>? OptionalOrChosenIngredients = null
 );
 
 public record PreparedDishListResponse(

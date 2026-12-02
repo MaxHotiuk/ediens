@@ -5,6 +5,7 @@ import {
   updatePlannedRecipe,
   removePlannedRecipe,
   clearPlannedRecipes,
+  getRecipeById,
   getRecipes,
   getExpiringRecommendations,
   PlannedRecipeItem,
@@ -91,9 +92,15 @@ export function useHomeDashboard(
   const [isProductPickerOpen, setIsProductPickerOpen] = useState(false);
   const [discardingDishId, setDiscardingDishId] = useState<string | null>(null);
   const [consumingPlannedId, setConsumingPlannedId] = useState<string | null>(null);
+  const [preparingPlannedId, setPreparingPlannedId] = useState<string | null>(null);
   const [updatingPlannedId, setUpdatingPlannedId] = useState<string | null>(null);
   const [planSelectionRecipe, setPlanSelectionRecipe] = useState<RecipeWithMeta | null>(null);
   const [isAddingToPlan, setIsAddingToPlan] = useState(false);
+  const [prepareSelectionTarget, setPrepareSelectionTarget] = useState<{
+    plannedItem: PlannedRecipeItem;
+    recipe: RecipeWithMeta;
+  } | null>(null);
+  const [isPreparingPlanned, setIsPreparingPlanned] = useState(false);
   const [missingModalData, setMissingModalData] = useState<{
     recipeTitle: string;
     missingIngredients: InsufficientInventoryExtensions['missingIngredients'];
@@ -587,6 +594,124 @@ export function useHomeDashboard(
     [planSelectionRecipe]
   );
 
+  const prepareSelectionBlocks = useMemo(
+    () =>
+      prepareSelectionTarget
+        ? buildIngredientBlocks(
+            prepareSelectionTarget.recipe.ingredients || [],
+            prepareSelectionTarget.plannedItem.servings
+          )
+        : [],
+    [prepareSelectionTarget]
+  );
+
+  const prepareInitialSelection = useMemo<Partial<IngredientSelectionResult> | undefined>(() => {
+    if (!prepareSelectionTarget?.plannedItem.chosenIngredients?.length) return undefined;
+    const chosen = prepareSelectionTarget.plannedItem.chosenIngredients;
+    const selectedOrOptions: Record<string, string> = {};
+    const includedOptionalProductIds: string[] = [];
+
+    for (const block of prepareSelectionBlocks) {
+      if (block.kind === 'OR') {
+        const match = block.options.find((opt) =>
+          chosen.some((c) => c.productId === opt.productId)
+        );
+        if (match) selectedOrOptions[block.blockId] = match.productId;
+      } else if (block.kind === 'OPTIONAL') {
+        for (const opt of block.options) {
+          if (chosen.some((c) => c.productId === opt.productId)) {
+            includedOptionalProductIds.push(opt.productId);
+          }
+        }
+      }
+    }
+    return { selectedOrOptions, includedOptionalProductIds };
+  }, [prepareSelectionTarget, prepareSelectionBlocks]);
+
+  const executePreparePlanned = async (
+    item: PlannedRecipeItem,
+    recipe: RecipeWithMeta | null,
+    selection?: IngredientSelectionResult
+  ) => {
+    const hid = resolveHouseholdId();
+    setPreparingPlannedId(item.id);
+    setIsPreparingPlanned(true);
+    try {
+      const chosenIngredients =
+        recipe && selection
+          ? buildChosenIngredientsPayload(recipe.ingredients || [], selection)
+          : item.chosenIngredients ?? null;
+
+      await ediensApi.preparedDishes.prepare(hid, {
+        recipeId: item.recipeId,
+        servings: item.servings,
+        plannedRecipeId: item.id,
+        chosenIngredients: chosenIngredients ?? null,
+      });
+
+      setPrepareSelectionTarget(null);
+      onShowToast(
+        'Заготовку створено!',
+        `«${item.recipeTitle || recipe?.title || 'Страва'}» (${item.servings} порц.) додано до «Готових страв», а інгредієнти списано.`,
+        'success'
+      );
+
+      window.dispatchEvent(new CustomEvent('ediens:refresh-data'));
+      window.dispatchEvent(new CustomEvent('ediens:inventory-updated'));
+      window.dispatchEvent(new CustomEvent('ediens:prepared-updated'));
+      window.dispatchEvent(new CustomEvent('ediens:planned-updated'));
+      await loadDashboard();
+    } catch (err: unknown) {
+      if (err instanceof EdiensApiError && err.status === 422) {
+        const ext = err.problem?.extensions as Record<string, unknown> | undefined;
+        const missing = (ext?.missingIngredients ||
+          []) as InsufficientInventoryExtensions['missingIngredients'];
+        setPrepareSelectionTarget(null);
+        setMissingModalData({
+          recipeTitle: item.recipeTitle || recipe?.title || 'Запланована страва',
+          missingIngredients: missing,
+        });
+      } else {
+        onShowToast(
+          'Помилка',
+          getErrorMessage(err, 'Не вдалося створити заготовку'),
+          'error'
+        );
+      }
+    } finally {
+      setIsPreparingPlanned(false);
+      setPreparingPlannedId(null);
+    }
+  };
+
+  const handlePreparePlannedClick = async (item: PlannedRecipeItem) => {
+    if (preparingPlannedId) return;
+    let matched = allMergedRecipes.find((r) => r.id === item.recipeId) ?? null;
+    if (!matched) {
+      try {
+        matched = await getRecipeById(item.recipeId);
+      } catch {
+        matched = null;
+      }
+    }
+
+    if (matched && hasConfigurableIngredientBlocks(matched.ingredients || [])) {
+      setPrepareSelectionTarget({ plannedItem: item, recipe: matched });
+      return;
+    }
+
+    await executePreparePlanned(item, matched);
+  };
+
+  const handleConfirmPrepareSelection = async (selection: IngredientSelectionResult) => {
+    if (!prepareSelectionTarget) return;
+    await executePreparePlanned(
+      prepareSelectionTarget.plannedItem,
+      prepareSelectionTarget.recipe,
+      selection
+    );
+  };
+
   return {
     plannedRecipes,
     plannedRecipeIds,
@@ -615,11 +740,17 @@ export function useHomeDashboard(
     setIsProductPickerOpen,
     discardingDishId,
     consumingPlannedId,
+    preparingPlannedId,
     updatingPlannedId,
     planSelectionRecipe,
     setPlanSelectionRecipe,
     planSelectionBlocks,
     isAddingToPlan,
+    prepareSelectionTarget,
+    setPrepareSelectionTarget,
+    prepareSelectionBlocks,
+    prepareInitialSelection,
+    isPreparingPlanned,
     missingModalData,
     setMissingModalData,
     loadDashboard,
@@ -632,6 +763,8 @@ export function useHomeDashboard(
     executeEat,
     handleAddToPlan,
     handleConfirmPlanSelection,
+    handlePreparePlannedClick,
+    handleConfirmPrepareSelection,
     handleAddMissingToShopping,
   };
 }

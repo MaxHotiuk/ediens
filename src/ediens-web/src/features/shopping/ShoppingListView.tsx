@@ -25,7 +25,6 @@ import {
   Trash2,
   CheckCheck,
   PackageCheck,
-  X,
   Search,
   Loader2,
   RefreshCw,
@@ -79,13 +78,6 @@ export function ShoppingListView({ householdId, onShowToast }: ShoppingListViewP
   const autocompleteRef = useRef<HTMLDivElement>(null);
   const quickAddInputRef = useRef<HTMLInputElement>(null);
 
-  const [justPurchasedItem, setJustPurchasedItem] = useState<{
-    id: string;
-    productName: string;
-    quantity: number;
-    unit: string;
-  } | null>(null);
-  const [isQuickTransferring, setIsQuickTransferring] = useState(false);
   const [isReviewModalOpen, setIsReviewModalOpen] = useState(false);
   const [isTransferringBatch, setIsTransferringBatch] = useState(false);
 
@@ -333,17 +325,6 @@ export function ShoppingListView({ householdId, onShowToast }: ShoppingListViewP
         ],
       });
       applySyncResult(res);
-
-      if (updatedStatus) {
-        setJustPurchasedItem({
-          id: target.id,
-          productName: target.productName,
-          quantity: target.quantity,
-          unit: target.unit,
-        });
-      } else if (justPurchasedItem?.id === target.id) {
-        setJustPurchasedItem(null);
-      }
     } catch (err: unknown) {
       const msg =
         err instanceof EdiensApiError
@@ -351,38 +332,6 @@ export function ShoppingListView({ householdId, onShowToast }: ShoppingListViewP
           : 'Помилка оновлення статусу товару';
       onShowToast('Помилка', msg, 'error');
       await loadItems();
-    }
-  };
-
-  const handleQuickTransfer = async (target: {
-    id: string;
-    productName: string;
-    quantity: number;
-    unit: string;
-  }) => {
-    setIsQuickTransferring(true);
-    try {
-      const res = await ediensApi.shoppingList.transferToInventory(resolveHouseholdId(), {
-        items: [{ itemId: target.id }],
-      });
-      setJustPurchasedItem(null);
-      await loadItems();
-      notifyInventoryAndRefresh();
-      const loc = res.transferredItems?.[0]?.location;
-      const locLabel = loc === 'Freezer' ? 'Морозилка' : loc === 'Pantry' ? 'Комора' : 'Холодильник';
-      onShowToast(
-        'Перенесено в запаси',
-        `«${target.productName}» додано до локації «${locLabel}».`,
-        'success'
-      );
-    } catch (err: unknown) {
-      const msg =
-        err instanceof EdiensApiError
-          ? err.problem?.detail || err.message
-          : 'Помилка перенесення в інвентар';
-      onShowToast('Помилка перенесення', msg, 'error');
-    } finally {
-      setIsQuickTransferring(false);
     }
   };
 
@@ -407,7 +356,6 @@ export function ShoppingListView({ householdId, onShowToast }: ShoppingListViewP
         })),
       });
       setIsReviewModalOpen(false);
-      setJustPurchasedItem(null);
       await loadItems();
       notifyInventoryAndRefresh();
       onShowToast(
@@ -429,9 +377,6 @@ export function ShoppingListView({ householdId, onShowToast }: ShoppingListViewP
       const hid = resolveHouseholdId();
       await ediensApi.shoppingList.deleteItem(hid, id);
       setItems((prev) => prev.filter((i) => i.id !== id));
-      if (justPurchasedItem?.id === id) {
-        setJustPurchasedItem(null);
-      }
       onShowToast('Товар видалено', 'Позицію видалено зі списку покупок.', 'info');
     } catch (err: unknown) {
       const msg = err instanceof EdiensApiError ? err.problem?.detail || err.message : 'Помилка видалення';
@@ -445,7 +390,6 @@ export function ShoppingListView({ householdId, onShowToast }: ShoppingListViewP
       const hid = resolveHouseholdId();
       await ediensApi.shoppingList.clearPurchased(hid);
       setItems((prev) => prev.filter((i) => !i.isPurchased));
-      setJustPurchasedItem(null);
       onShowToast('Очищено', 'Усі придбані товари прибрано зі списку.', 'info');
     } catch (err: unknown) {
       const msg = err instanceof EdiensApiError ? err.problem?.detail || err.message : 'Помилка очищення';
@@ -633,37 +577,6 @@ export function ShoppingListView({ householdId, onShowToast }: ShoppingListViewP
           Куплені
         </FilterChip>
       </div>
-
-      {/* Quick Transfer Prompt Banner */}
-      {justPurchasedItem && (
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between p-3.5 rounded-[20px] border border-[#52D6A8]/30 bg-[#52D6A8]/[0.08] animate-fade-in gap-2.5">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="h-2 w-2 rounded-full bg-[#52D6A8] shrink-0 animate-pulse" />
-            <span className="text-xs text-[#D7DFDA] truncate">
-              <strong className="text-[#F3F6F4]">«{justPurchasedItem.productName}»</strong> (
-              {justPurchasedItem.quantity} {formatUnit(justPurchasedItem.unit)}) куплено. Перенести?
-            </span>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <Button
-              variant="primary"
-              size="sm"
-              loading={isQuickTransferring}
-              onClick={() => handleQuickTransfer(justPurchasedItem)}
-            >
-              У запаси
-            </Button>
-            <button
-              type="button"
-              onClick={() => setJustPurchasedItem(null)}
-              className="h-8 w-8 rounded-full flex items-center justify-center text-[#8D9B93] hover:text-[#F3F6F4] hover:bg-white/[0.06] transition-colors"
-              aria-label="Закрити"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* Shopping List Rows / Initial Skeleton */}
       {isLoading && items.length === 0 ? (

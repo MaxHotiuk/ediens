@@ -535,23 +535,6 @@ export function MacroTrackerView({ householdId, onShowToast }: MacroTrackerViewP
     }
   };
 
-  const handleEditFrequentMeal = (suggestion: FrequentMealSuggestion) => {
-    inventoryLookupSeqRef.current += 1;
-    triggerPrefill({
-      productName: suggestion.productName,
-      quantity: suggestion.quantity,
-      unit: suggestion.unit,
-      mealType: suggestion.mealType,
-      directMacros: {
-        calories: suggestion.calories,
-        protein: suggestion.protein,
-        fat: suggestion.fat,
-        carbs: suggestion.carbs,
-      },
-      scrollIntoView: true,
-    });
-  };
-
   const handleRepeatLoggedMeal = (meal: MealLog | MealLogDetailDto) => {
     inventoryLookupSeqRef.current += 1;
     const firstItem = meal.items && meal.items.length > 0 ? meal.items[0] : null;
@@ -595,13 +578,10 @@ export function MacroTrackerView({ householdId, onShowToast }: MacroTrackerViewP
         <div className="lg:col-span-7 lg:col-start-1 lg:row-start-1 min-w-0">
           <FoodQuickSearchPanel
             householdId={householdId}
-            frequentMeals={frequentMeals}
             onSelectCatalogProduct={handleSelectCatalogProduct}
             onSelectInventoryItem={handleSelectInventoryItem}
             onEatCatalogProduct={handleEatCatalogProduct}
             onEatInventoryItem={handleEatInventoryItem}
-            onQuickRepeatMeal={handleQuickRepeatMeal}
-            onEditFrequentMeal={handleEditFrequentMeal}
             onQuickCustomEntry={handleQuickCustomEntry}
           />
         </div>
