@@ -13,7 +13,7 @@ import {
 } from './components/layout';
 import { ErrorListeners } from './api/errorHandler';
 import { generateUuid } from './api/client';
-import { HouseholdSummary } from './types/api';
+import { HouseholdSummary, PreparedDishDto } from './types/api';
 import { RecipeWithMeta } from './api/recipesAndPlanning';
 import { HouseholdSelector } from './features/household/HouseholdSelector';
 import { HouseholdModal } from './features/household/HouseholdModal';
@@ -23,6 +23,7 @@ import { InventoryPage } from './pages/InventoryPage';
 import { MacroTrackerPage } from './pages/MacroTrackerPage';
 import { ShoppingListPage } from './pages/ShoppingListPage';
 import { RecipeDetailPage } from './pages/RecipeDetailPage';
+import { PreparedDishDetailPage } from './pages/PreparedDishDetailPage';
 
 const QUICK_ACTION_TAB_MAP: Record<QuickActionType, AppTab> = {
   'log-meal': 'macros',
@@ -31,11 +32,18 @@ const QUICK_ACTION_TAB_MAP: Record<QuickActionType, AppTab> = {
   'add-shopping': 'shopping',
 };
 
-function parseHashRoute(rawHash: string): { tab: AppTab | null; recipeId: string | null } {
-  const normalized = rawHash.replace(/^#/, '');
+function parseHashRoute(
+  rawHash: string,
+  rawPathname = ''
+): { tab: AppTab | null; recipeId: string | null; preparedDishId: string | null } {
+  const normalized = rawHash.replace(/^#\/?/, '');
   if (normalized.startsWith('recipe/')) {
     const recipeId = normalized.slice('recipe/'.length).trim();
-    return { tab: 'home', recipeId: recipeId || null };
+    return { tab: 'home', recipeId: recipeId || null, preparedDishId: null };
+  }
+  if (normalized.startsWith('prepared/')) {
+    const preparedDishId = normalized.slice('prepared/'.length).trim();
+    return { tab: 'home', recipeId: null, preparedDishId: preparedDishId || null };
   }
   if (
     normalized === 'home' ||
@@ -43,9 +51,15 @@ function parseHashRoute(rawHash: string): { tab: AppTab | null; recipeId: string
     normalized === 'macros' ||
     normalized === 'shopping'
   ) {
-    return { tab: normalized, recipeId: null };
+    return { tab: normalized, recipeId: null, preparedDishId: null };
   }
-  return { tab: null, recipeId: null };
+  if (rawPathname.startsWith('/prepared/')) {
+    const preparedDishId = rawPathname.slice('/prepared/'.length).trim();
+    if (preparedDishId) {
+      return { tab: 'home', recipeId: null, preparedDishId };
+    }
+  }
+  return { tab: null, recipeId: null, preparedDishId: null };
 }
 
 function AuthenticatedWorkspace() {
@@ -60,7 +74,7 @@ function AuthenticatedWorkspace() {
   } = useAuth();
 
   const [activeTab, setActiveTab] = useState<AppTab>(() => {
-    return parseHashRoute(window.location.hash).tab ?? 'home';
+    return parseHashRoute(window.location.hash, window.location.pathname).tab ?? 'home';
   });
 
   const [selectedRecipe, setSelectedRecipe] = useState<{
@@ -68,8 +82,16 @@ function AuthenticatedWorkspace() {
     recipe?: RecipeWithMeta | null;
     isPlanned?: boolean;
   } | null>(() => {
-    const initial = parseHashRoute(window.location.hash);
+    const initial = parseHashRoute(window.location.hash, window.location.pathname);
     return initial.recipeId ? { id: initial.recipeId } : null;
+  });
+
+  const [selectedPreparedDish, setSelectedPreparedDish] = useState<{
+    id: string;
+    dish?: PreparedDishDto | null;
+  } | null>(() => {
+    const initial = parseHashRoute(window.location.hash, window.location.pathname);
+    return initial.preparedDishId ? { id: initial.preparedDishId } : null;
   });
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -100,6 +122,7 @@ function AuthenticatedWorkspace() {
       }
       setActiveHouseholdId(household.id);
       setSelectedRecipe(null);
+      setSelectedPreparedDish(null);
       addToast({
         title: 'Активне домогосподарство змінено',
         description: `Перемкнуто на «${household.name}».`,
@@ -113,6 +136,7 @@ function AuthenticatedWorkspace() {
     async (newHousehold: HouseholdSummary) => {
       setActiveHouseholdId(newHousehold.id);
       setSelectedRecipe(null);
+      setSelectedPreparedDish(null);
       setHouseholdRefreshTrigger((prev) => prev + 1);
       await refreshHouseholds().catch(() => undefined);
     },
@@ -126,12 +150,14 @@ function AuthenticatedWorkspace() {
 
   const handleHouseholdRemoved = useCallback(async () => {
     setSelectedRecipe(null);
+    setSelectedPreparedDish(null);
     setHouseholdRefreshTrigger((prev) => prev + 1);
     await refreshHouseholds().catch(() => undefined);
   }, [refreshHouseholds]);
 
   const handleLogout = useCallback(async () => {
     setSelectedRecipe(null);
+    setSelectedPreparedDish(null);
     setIsHouseholdModalOpen(false);
     setRateLimitSeconds(0);
     setToasts([]);
@@ -140,16 +166,23 @@ function AuthenticatedWorkspace() {
 
   useEffect(() => {
     const handleHashChange = () => {
-      const parsed = parseHashRoute(window.location.hash);
+      const parsed = parseHashRoute(window.location.hash, window.location.pathname);
       if (parsed.tab) {
         setActiveTab(parsed.tab);
       }
       if (parsed.recipeId) {
+        setSelectedPreparedDish(null);
         setSelectedRecipe((prev) =>
           prev?.id === parsed.recipeId ? prev : { id: parsed.recipeId! }
         );
+      } else if (parsed.preparedDishId) {
+        setSelectedRecipe(null);
+        setSelectedPreparedDish((prev) =>
+          prev?.id === parsed.preparedDishId ? prev : { id: parsed.preparedDishId! }
+        );
       } else if (parsed.tab) {
         setSelectedRecipe(null);
+        setSelectedPreparedDish(null);
       }
     };
     window.addEventListener('hashchange', handleHashChange);
@@ -159,6 +192,7 @@ function AuthenticatedWorkspace() {
   const switchTab = useCallback((tab: AppTab) => {
     setActiveTab(tab);
     setSelectedRecipe(null);
+    setSelectedPreparedDish(null);
     window.location.hash = tab;
   }, []);
 
@@ -177,6 +211,7 @@ function AuthenticatedWorkspace() {
 
   const handleOpenRecipe = useCallback(
     (recipeId: string, recipe?: RecipeWithMeta | null, isPlanned?: boolean) => {
+      setSelectedPreparedDish(null);
       setSelectedRecipe({ id: recipeId, recipe, isPlanned });
       window.location.hash = `recipe/${recipeId}`;
     },
@@ -185,6 +220,17 @@ function AuthenticatedWorkspace() {
 
   const handleBackFromRecipe = useCallback(() => {
     setSelectedRecipe(null);
+    window.location.hash = 'home';
+  }, []);
+
+  const handleOpenPreparedDish = useCallback((dish: PreparedDishDto) => {
+    setSelectedRecipe(null);
+    setSelectedPreparedDish({ id: dish.id, dish });
+    window.location.hash = `prepared/${dish.id}`;
+  }, []);
+
+  const handleBackFromPreparedDish = useCallback(() => {
+    setSelectedPreparedDish(null);
     window.location.hash = 'home';
   }, []);
 
@@ -329,7 +375,7 @@ function AuthenticatedWorkspace() {
             />
           ) : undefined
         }
-        hideChrome={Boolean(selectedRecipe)}
+        hideChrome={Boolean(selectedRecipe || selectedPreparedDish)}
       >
         {activeTab === 'home' &&
           (selectedRecipe ? (
@@ -342,6 +388,15 @@ function AuthenticatedWorkspace() {
               onShowToast={showToast}
               onRecipeChanged={() => window.dispatchEvent(new CustomEvent('ediens:refresh-data'))}
             />
+          ) : selectedPreparedDish ? (
+            <PreparedDishDetailPage
+              key={`${activeHouseholdId}-${selectedPreparedDish.id}`}
+              dishId={selectedPreparedDish.id}
+              initialDish={selectedPreparedDish.dish}
+              onBack={handleBackFromPreparedDish}
+              onShowToast={showToast}
+              onDishChanged={() => window.dispatchEvent(new CustomEvent('ediens:refresh-data'))}
+            />
           ) : (
             <HomePage
               key={activeHouseholdId}
@@ -350,6 +405,7 @@ function AuthenticatedWorkspace() {
               onNavigateToInventory={() => switchTab('inventory')}
               onNavigateToMacros={() => switchTab('macros')}
               onOpenRecipe={handleOpenRecipe}
+              onOpenPreparedDish={handleOpenPreparedDish}
               householdMembersCount={activeHousehold?.membersCount ?? 1}
             />
           ))}

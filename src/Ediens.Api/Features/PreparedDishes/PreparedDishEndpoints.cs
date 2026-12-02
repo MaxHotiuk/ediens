@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Ediens.Api.Common.Domain;
 using Ediens.Api.Common.Errors;
@@ -49,6 +50,43 @@ public static class PreparedDishEndpoints
         .WithName("GetPreparedDishes")
         .WithSummary("Отримати активні приготовані страви домогосподарства");
 
+        // 1b. GET /api/v1/households/{id}/prepared-dishes/{dishId}
+        group.MapGet("/{dishId:guid}", async (
+            Guid id,
+            Guid dishId,
+            HttpContext context,
+            EdiensDbContext db,
+            CancellationToken ct) =>
+        {
+            var userId = UserContext.GetCurrentUserId(context);
+            if (!await HouseholdAccessValidator.IsMemberAsync(db, id, userId, ct))
+            {
+                return EdiensResults.Forbidden(
+                    context.Request.Path,
+                    "You do not have access to this household.");
+            }
+
+            var dish = await db.PreparedDishes
+                .AsNoTracking()
+                .Include(d => d.Recipe)
+                .ThenInclude(r => r!.Ingredients)
+                .ThenInclude(i => i.Product)
+                .FirstOrDefaultAsync(d => d.Id == dishId && d.HouseholdId == id, ct);
+
+            if (dish == null)
+            {
+                return EdiensResults.NotFound(
+                    context.Request.Path,
+                    $"Prepared dish with ID '{dishId}' was not found.",
+                    resourceType: "PreparedDish",
+                    resourceId: dishId.ToString());
+            }
+
+            return Results.Ok(ToDto(dish));
+        })
+        .WithName("GetPreparedDishById")
+        .WithSummary("Отримати деталі конкретної приготованої страви");
+
         // 2. POST /api/v1/households/{id}/prepared-dishes
         group.MapPost("", async (
             Guid id,
@@ -76,9 +114,9 @@ public static class PreparedDishEndpoints
             }
 
             var now = DateTime.UtcNow;
-            var expiresAt = request.ExpiresAt.HasValue
+            DateTime? explicitExpiresAt = request.ExpiresAt.HasValue
                 ? NormalizeUtc(request.ExpiresAt.Value)
-                : now.AddDays(3);
+                : null;
 
             var recipe = await db.Recipes
                 .Include(r => r.Ingredients)
@@ -125,12 +163,12 @@ public static class PreparedDishEndpoints
                 effectiveChosen = DeserializeChosenIngredients(planned.ChosenIngredientsJson);
             }
 
-            var (txError, createdDish) = await ExecuteInTransactionAsync<PreparedDish>(db, ct, async () =>
+            var (txError, txResult) = await ExecuteInTransactionAsync<PreparedDishTxResult>(db, ct, async () =>
             {
                 var resolvedIngredients = await ResolveRecipeIngredientsAsync(
                     db, id, recipe, request.Servings, effectiveChosen, now, ct);
 
-                var (deductError, _) = await DeductIngredientsFefoAsync(
+                var (deductError, _, earliestBatchExpiry) = await DeductIngredientsFefoWithExpiryAsync(
                     db, id, resolvedIngredients, request.Servings, recipe.Id, recipe.Title, context.Request.Path, now, ct);
 
                 if (deductError != null)
@@ -138,40 +176,86 @@ public static class PreparedDishEndpoints
                     return (deductError, null);
                 }
 
-                var (calPerServing, protPerServing, fatPerServing, carbsPerServing) =
-                    ComputePerServingMacros(resolvedIngredients, recipe);
+                var effectiveExpiresAt = explicitExpiresAt
+                    ?? (earliestBatchExpiry.HasValue ? NormalizeUtc(earliestBatchExpiry.Value) : now.AddDays(3));
 
-                var chosenSnapshot = resolvedIngredients.Select(ing => new ChosenIngredientSelection(
-                    RecipeIngredientId: ing.Id,
-                    ProductId: ing.ProductId,
-                    ProductName: ing.Product?.Name ?? string.Empty,
-                    Quantity: ing.Quantity,
-                    Unit: ing.Unit,
-                    OptionGroupKey: ing.OptionGroupKey,
-                    IsOptional: ing.IsOptional
-                )).ToList();
+                var newSignature = BuildCanonicalIngredientSignature(
+                    resolvedIngredients.Select(ing => (ing.ProductId, ing.Quantity, ing.IsOptional, ing.OptionGroupKey)));
 
-                var dish = new PreparedDish
+                var dayStartUtc = DateTime.SpecifyKind(now.Date, DateTimeKind.Utc);
+                var dayEndUtc = dayStartUtc.AddDays(1);
+
+                var sameDayCandidates = await db.PreparedDishes
+                    .Where(d => d.HouseholdId == id
+                        && d.RecipeId == recipe.Id
+                        && d.RemainingServings > 0
+                        && d.PreparedAt >= dayStartUtc
+                        && d.PreparedAt < dayEndUtc)
+                    .ToListAsync(ct);
+
+                var existingDish = sameDayCandidates.FirstOrDefault(d =>
+                    NormalizeUtc(d.PreparedAt).Date == now.Date
+                    && BuildCanonicalIngredientSignature(
+                        DeserializeChosenIngredients(d.ChosenIngredientsJson)
+                            .Select(c => (c.ProductId, c.Quantity, c.IsOptional, c.OptionGroupKey))) == newSignature);
+
+                PreparedDish resultDish;
+                bool stacked;
+
+                if (existingDish != null)
                 {
-                    Id = Guid.NewGuid(),
-                    HouseholdId = id,
-                    RecipeId = recipe.Id,
-                    Name = recipe.Title,
-                    TotalServings = request.Servings,
-                    RemainingServings = request.Servings,
-                    CaloriesPerServing = calPerServing,
-                    ProteinPerServing = protPerServing,
-                    FatPerServing = fatPerServing,
-                    CarbsPerServing = carbsPerServing,
-                    ChosenIngredientsJson = JsonSerializer.Serialize(chosenSnapshot, JsonOptions),
-                    PreparedAt = now,
-                    ExpiresAt = expiresAt,
-                    PreparedByUserId = userId,
-                    CreatedAt = now,
-                    UpdatedAt = now
-                };
+                    existingDish.TotalServings += request.Servings;
+                    existingDish.RemainingServings += request.Servings;
+                    existingDish.ExpiresAt = effectiveExpiresAt < existingDish.ExpiresAt
+                        ? effectiveExpiresAt
+                        : existingDish.ExpiresAt;
+                    existingDish.UpdatedAt = now;
+                    if (!db.Database.IsRelational())
+                    {
+                        existingDish.Version += 1;
+                    }
 
-                db.PreparedDishes.Add(dish);
+                    resultDish = existingDish;
+                    stacked = true;
+                }
+                else
+                {
+                    var (calPerServing, protPerServing, fatPerServing, carbsPerServing) =
+                        ComputePerServingMacros(resolvedIngredients, recipe);
+
+                    var chosenSnapshot = resolvedIngredients.Select(ing => new ChosenIngredientSelection(
+                        RecipeIngredientId: ing.Id,
+                        ProductId: ing.ProductId,
+                        ProductName: ing.Product?.Name ?? string.Empty,
+                        Quantity: ing.Quantity,
+                        Unit: ing.Unit,
+                        OptionGroupKey: ing.OptionGroupKey,
+                        IsOptional: ing.IsOptional
+                    )).ToList();
+
+                    resultDish = new PreparedDish
+                    {
+                        Id = Guid.NewGuid(),
+                        HouseholdId = id,
+                        RecipeId = recipe.Id,
+                        Name = recipe.Title,
+                        TotalServings = request.Servings,
+                        RemainingServings = request.Servings,
+                        CaloriesPerServing = calPerServing,
+                        ProteinPerServing = protPerServing,
+                        FatPerServing = fatPerServing,
+                        CarbsPerServing = carbsPerServing,
+                        ChosenIngredientsJson = JsonSerializer.Serialize(chosenSnapshot, JsonOptions),
+                        PreparedAt = now,
+                        ExpiresAt = effectiveExpiresAt,
+                        PreparedByUserId = userId,
+                        CreatedAt = now,
+                        UpdatedAt = now
+                    };
+
+                    db.PreparedDishes.Add(resultDish);
+                    stacked = false;
+                }
 
                 if (planned != null)
                 {
@@ -189,7 +273,7 @@ public static class PreparedDishEndpoints
                 await db.SaveChangesAsync(ct);
                 await ShoppingListEndpoints.SyncFromPlannedInternalAsync(db, id, userId, ct);
 
-                return (null, dish);
+                return (null, new PreparedDishTxResult(resultDish, stacked));
             });
 
             if (txError != null)
@@ -197,8 +281,10 @@ public static class PreparedDishEndpoints
                 return txError;
             }
 
-            var dto = ToDto(createdDish!);
-            return Results.Created($"/api/v1/households/{id}/prepared-dishes/{dto.Id}", dto);
+            var dto = ToDto(txResult!.Dish);
+            return txResult.Stacked
+                ? Results.Ok(dto)
+                : Results.Created($"/api/v1/households/{id}/prepared-dishes/{dto.Id}", dto);
         })
         .WithName("PrepareRecipeDish")
         .WithSummary("Приготувати страву (заготовку) зі списанням інгредієнтів без створення запису в щоденнику харчування");
@@ -423,6 +509,22 @@ public static class PreparedDishEndpoints
         DateTime now,
         CancellationToken ct)
     {
+        var (error, batches, _) = await DeductIngredientsFefoWithExpiryAsync(
+            db, householdId, resolvedIngredients, servings, recipeId, recipeTitle, requestPath, now, ct);
+        return (error, batches);
+    }
+
+    internal static async Task<(IResult? ErrorResult, List<CookedBatchDeduction> DeductedBatches, DateTime? EarliestBatchExpiry)> DeductIngredientsFefoWithExpiryAsync(
+        EdiensDbContext db,
+        Guid householdId,
+        List<RecipeIngredient> resolvedIngredients,
+        decimal servings,
+        Guid recipeId,
+        string recipeTitle,
+        PathString requestPath,
+        DateTime now,
+        CancellationToken ct)
+    {
         var aggregated = new Dictionary<(Guid ProductId, string BaseUnit), (Product Product, decimal RequiredQty)>();
 
         foreach (var ing in resolvedIngredients)
@@ -490,10 +592,12 @@ public static class PreparedDishEndpoints
                     recipeId,
                     (int)Math.Ceiling(servings),
                     missingList),
-                []);
+                [],
+                null);
         }
 
         var deductedBatches = new List<CookedBatchDeduction>();
+        DateTime? earliestBatchExpiry = null;
 
         foreach (var (key, req) in aggregated)
         {
@@ -532,6 +636,12 @@ public static class PreparedDishEndpoints
 
                 remainingToDeduct -= takeInBase;
 
+                var batchExpiryUtc = NormalizeUtc(batch.ExpiresAt);
+                if (!earliestBatchExpiry.HasValue || batchExpiryUtc < earliestBatchExpiry.Value)
+                {
+                    earliestBatchExpiry = batchExpiryUtc;
+                }
+
                 deductedBatches.Add(new CookedBatchDeduction(
                     BatchId: batch.Id,
                     ProductName: req.Product?.Name ?? "Продукт",
@@ -542,7 +652,7 @@ public static class PreparedDishEndpoints
             }
         }
 
-        return (null, deductedBatches);
+        return (null, deductedBatches, earliestBatchExpiry);
     }
 
     internal static (decimal Calories, decimal Protein, decimal Fat, decimal Carbs) ComputePerServingMacros(
@@ -642,20 +752,87 @@ public static class PreparedDishEndpoints
         }
     }
 
-    private static PreparedDishDto ToDto(PreparedDish dish) => new(
-        Id: dish.Id,
-        HouseholdId: dish.HouseholdId,
-        RecipeId: dish.RecipeId,
-        Name: dish.Name,
-        TotalServings: dish.TotalServings,
-        RemainingServings: dish.RemainingServings,
-        CaloriesPerServing: dish.CaloriesPerServing,
-        ProteinPerServing: dish.ProteinPerServing,
-        FatPerServing: dish.FatPerServing,
-        CarbsPerServing: dish.CarbsPerServing,
-        ChosenIngredients: DeserializeChosenIngredients(dish.ChosenIngredientsJson),
-        PreparedAt: dish.PreparedAt,
-        ExpiresAt: dish.ExpiresAt,
-        PreparedByUserId: dish.PreparedByUserId
-    );
+    private sealed record PreparedDishTxResult(PreparedDish Dish, bool Stacked);
+
+    internal static string BuildCanonicalIngredientSignature(
+        IEnumerable<(Guid ProductId, decimal Quantity, bool IsOptional, string? OptionGroupKey)> items)
+    {
+        var parts = items
+            .OrderBy(x => x.ProductId)
+            .ThenBy(x => x.IsOptional)
+            .ThenBy(x => (x.OptionGroupKey ?? string.Empty).Trim().ToLowerInvariant(), StringComparer.Ordinal)
+            .ThenBy(x => x.Quantity)
+            .Select(x => string.Join(":",
+                x.ProductId.ToString("N"),
+                x.Quantity.ToString("0.###", CultureInfo.InvariantCulture),
+                x.IsOptional ? "1" : "0",
+                (x.OptionGroupKey ?? string.Empty).Trim().ToLowerInvariant()));
+
+        return string.Join("|", parts);
+    }
+
+    private static PreparedDishDto ToDto(PreparedDish dish)
+    {
+        var chosen = DeserializeChosenIngredients(dish.ChosenIngredientsJson);
+        List<PreparedDishUsedIngredientDto> usedIngredients;
+
+        if (chosen.Count > 0)
+        {
+            usedIngredients = chosen.Select(c => new PreparedDishUsedIngredientDto(
+                RecipeIngredientId: c.RecipeIngredientId,
+                ProductId: c.ProductId,
+                ProductName: c.ProductName,
+                Quantity: c.Quantity,
+                Unit: c.Unit,
+                IsOptional: c.IsOptional,
+                IsVariant: !string.IsNullOrWhiteSpace(c.OptionGroupKey),
+                OptionGroupKey: c.OptionGroupKey
+            )).ToList();
+        }
+        else if (dish.Recipe?.Ingredients != null && dish.Recipe.Ingredients.Count > 0)
+        {
+            usedIngredients = dish.Recipe.Ingredients
+                .Where(i => !i.IsOptional && string.IsNullOrWhiteSpace(i.OptionGroupKey))
+                .Select(i => new PreparedDishUsedIngredientDto(
+                    RecipeIngredientId: i.Id,
+                    ProductId: i.ProductId,
+                    ProductName: i.Product?.Name ?? string.Empty,
+                    Quantity: i.Quantity,
+                    Unit: i.Unit,
+                    IsOptional: i.IsOptional,
+                    IsVariant: !string.IsNullOrWhiteSpace(i.OptionGroupKey),
+                    OptionGroupKey: i.OptionGroupKey
+                )).ToList();
+        }
+        else
+        {
+            usedIngredients = [];
+        }
+
+        var optionalOrChosen = usedIngredients
+            .Where(u => u.IsOptional || u.IsVariant)
+            .Select(u => u.ProductName)
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        return new PreparedDishDto(
+            Id: dish.Id,
+            HouseholdId: dish.HouseholdId,
+            RecipeId: dish.RecipeId,
+            Name: dish.Name,
+            TotalServings: dish.TotalServings,
+            RemainingServings: dish.RemainingServings,
+            CaloriesPerServing: dish.CaloriesPerServing,
+            ProteinPerServing: dish.ProteinPerServing,
+            FatPerServing: dish.FatPerServing,
+            CarbsPerServing: dish.CarbsPerServing,
+            ChosenIngredients: chosen,
+            PreparedAt: dish.PreparedAt,
+            ExpiresAt: dish.ExpiresAt,
+            PreparedByUserId: dish.PreparedByUserId,
+            UsedIngredients: usedIngredients,
+            OptionalOrChosenIngredients: optionalOrChosen
+        );
+    }
 }

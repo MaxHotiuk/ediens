@@ -530,6 +530,14 @@ export const ediensApi = {
       };
     },
 
+    async get(dishId: string, householdId?: string): Promise<PreparedDishDto> {
+      const id = resolveHouseholdId(householdId);
+      const res = await axiosInstance.get<PreparedDishDto>(
+        `/households/${id}/prepared-dishes/${dishId}`
+      );
+      return res.data;
+    },
+
     async prepare(
       householdId: string | undefined,
       payload: PrepareRecipeRequest,

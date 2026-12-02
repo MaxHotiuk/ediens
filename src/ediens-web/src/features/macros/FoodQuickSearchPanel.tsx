@@ -16,38 +16,27 @@ import {
   Plus,
   Refrigerator,
   Search,
-  Sparkles,
   Utensils,
   X,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
-import {
-  FrequentMealSuggestion,
-  STORAGE_LOCATION_LABELS,
-  getMealTypeMeta,
-} from './macroUtils';
+import { STORAGE_LOCATION_LABELS } from './macroUtils';
 
 export interface FoodQuickSearchPanelProps {
   householdId?: string;
-  frequentMeals: FrequentMealSuggestion[];
   onSelectCatalogProduct: (product: ProductCatalogItem) => void;
   onSelectInventoryItem: (item: InventoryItem) => void;
   onEatCatalogProduct?: (product: ProductCatalogItem) => void;
   onEatInventoryItem?: (item: InventoryItem) => void;
-  onQuickRepeatMeal: (suggestion: FrequentMealSuggestion) => void;
-  onEditFrequentMeal: (suggestion: FrequentMealSuggestion) => void;
   onQuickCustomEntry: (initialName?: string) => void;
 }
 
 export function FoodQuickSearchPanel({
   householdId,
-  frequentMeals,
   onSelectCatalogProduct,
   onSelectInventoryItem,
   onEatCatalogProduct,
   onEatInventoryItem,
-  onQuickRepeatMeal,
-  onEditFrequentMeal,
   onQuickCustomEntry,
 }: FoodQuickSearchPanelProps) {
   const [searchQuery, setSearchQuery] = useState('');
@@ -421,37 +410,6 @@ export function FoodQuickSearchPanel({
               )}
             </div>
           )}
-        </div>
-      )}
-
-      {/* Frequent / Quick-Picks Strip when browsing */}
-      {!isSearchActive && !showInventoryPicker && frequentMeals.length > 0 && (
-        <div className="space-y-2.5">
-          <div className="flex items-center justify-between px-0.5">
-            <h2 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.08em] text-[#8D9B93]">
-              <Sparkles className="h-3.5 w-3.5 text-[#C8F560]" />
-              <span>Швидкий вибір із недавніх</span>
-            </h2>
-            <span className="text-[11px] text-[#7E8B84]">Натисніть + для миттєвого запису</span>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            {frequentMeals.slice(0, 4).map((item) => {
-              const meta = getMealTypeMeta(item.mealType);
-              return (
-                <FoodMediaCard
-                  key={item.key}
-                  title={item.title}
-                  metadata={`${item.calories} ккал · ${item.quantity}${item.unit} · ${meta.label}`}
-                  aspectRatio="4/3"
-                  actionIcon={<Plus className="h-4 w-4" />}
-                  actionLabel={`Швидко повторити ${item.title}`}
-                  onAction={() => onQuickRepeatMeal(item)}
-                  onClick={() => onEditFrequentMeal(item)}
-                />
-              );
-            })}
-          </div>
         </div>
       )}
     </section>
