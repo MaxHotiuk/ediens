@@ -361,6 +361,7 @@ public static class HouseholdEndpoints
                 .OrderBy(m => m.JoinedAt)
                 .Select(m => new HouseholdMemberResponse(
                     m.UserId,
+                    m.User.DisplayName,
                     m.User.Email,
                     m.Role,
                     m.JoinedAt
@@ -448,6 +449,7 @@ public static class HouseholdEndpoints
 
             return Results.Ok(new HouseholdMemberResponse(
                 targetMember.UserId,
+                targetMember.User.DisplayName,
                 targetMember.User.Email,
                 targetMember.Role,
                 targetMember.JoinedAt));

@@ -437,7 +437,7 @@ export function HouseholdModal({
         </Button>
       }
     >
-      <div className="space-y-5 pt-1 max-h-[72vh] overflow-y-auto pr-1">
+      <div className="space-y-5 pt-1">
         {/* SECTION 1: Active Household Details, Rename & Invite Code */}
         {displayHousehold && (
           <div className="rounded-[20px] bg-[#151A17] border border-white/[0.06] p-4 space-y-4">

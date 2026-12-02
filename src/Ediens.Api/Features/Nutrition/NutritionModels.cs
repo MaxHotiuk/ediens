@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using Ediens.Api.Features.Meals;
 
 namespace Ediens.Api.Features.Nutrition;
 
@@ -42,4 +43,19 @@ public record MacroProgressResponse(
     [property: JsonPropertyName("remainingCalories")] decimal RemainingCalories,
     [property: JsonPropertyName("remainingProtein")] decimal RemainingProtein,
     [property: JsonPropertyName("percentages")] MacroPercentages Percentages
+);
+
+public record DailyNutritionHistoryDto(
+    [property: JsonPropertyName("date")] string Date,
+    [property: JsonPropertyName("totals")] MacroBudgetValues Totals,
+    [property: JsonPropertyName("targets")] MacroBudgetValues Targets,
+    [property: JsonPropertyName("percentages")] MacroPercentages Percentages,
+    [property: JsonPropertyName("mealsCount")] int MealsCount,
+    [property: JsonPropertyName("meals")] List<MealLogDetailDto> Meals
+);
+
+public record NutritionHistoryResponse(
+    [property: JsonPropertyName("from")] string From,
+    [property: JsonPropertyName("to")] string To,
+    [property: JsonPropertyName("days")] List<DailyNutritionHistoryDto> Days
 );

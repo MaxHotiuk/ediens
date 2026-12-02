@@ -42,7 +42,11 @@ public record InventoryItemResponse(
     [property: JsonPropertyName("etag")] string Etag,
     [property: JsonPropertyName("freshnessStatus")] string FreshnessStatus,
     [property: JsonPropertyName("daysUntilExpiration")] int DaysUntilExpiration,
-    [property: JsonPropertyName("createdAt")] DateTime CreatedAt
+    [property: JsonPropertyName("createdAt")] DateTime CreatedAt,
+    [property: JsonPropertyName("caloriesPer100g")] decimal CaloriesPer100g = 0m,
+    [property: JsonPropertyName("proteinPer100g")] decimal ProteinPer100g = 0m,
+    [property: JsonPropertyName("fatPer100g")] decimal FatPer100g = 0m,
+    [property: JsonPropertyName("carbsPer100g")] decimal CarbsPer100g = 0m
 );
 
 public record InventoryItemListResponse(

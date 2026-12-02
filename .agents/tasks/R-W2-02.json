@@ -1,0 +1,14 @@
+{
+  "id": "R-W2-02",
+  "wave": 2,
+  "title": "Frontend Modal Portal Overhaul, Sidebar Remaining Calories & Layout Cleanup",
+  "status": "IN_PROGRESS",
+  "owner": "Dev 2B",
+  "owned_paths": [
+    "src/ediens-web/src/components/ui/Modal.tsx",
+    "src/ediens-web/src/components/layout/**",
+    "src/ediens-web/src/components/viz/**",
+    "src/ediens-web/src/index.css"
+  ],
+  "dependencies": []
+}

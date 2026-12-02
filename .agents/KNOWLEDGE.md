@@ -179,10 +179,51 @@
 - `meal_logs`: ID, user_id, logged_at, meal_type (`Breakfast`, `Lunch`, `Dinner`, `Snack`), calories, protein, fat, carbs, idempotency_key.
 - `meal_log_items`: ID, meal_log_id, product_id, quantity, unit.
 - `recipes`: ID, title, description, instructions, total_calories, total_protein, total_fat, total_carbs, prep_time_minutes.
-- `recipe_ingredients`: ID, recipe_id, product_id, quantity, unit.
+- `recipe_ingredients`: ID, recipe_id, product_id, quantity, unit, `option_group_key` (nullable, AND/OR grouping), `group_label` (nullable), `sort_order`, `is_optional`.
+- `planned_recipes`: ID, household_id, recipe_id, servings, meal_type, `chosen_ingredients_json` (`jsonb`, обрані альтернативи AND/OR/Optional).
+- `prepared_dishes`: ID, household_id, recipe_id (nullable), name, total_servings, remaining_servings, calories/protein/fat/carbs per serving, `chosen_ingredients_json` (`jsonb`), prepared_at, expires_at, prepared_by_user_id, `xmin` (RowVersion).
+- `daily_nutrition_summaries`: ID, user_id, date (унікальний індекс `(user_id, date)`), total_calories/protein/fat/carbs, meals_count, target_calories/protein/fat/carbs, updated_at.
+- `meal_logs`: ID, user_id, `household_id` (nullable), logged_at, meal_type (`Breakfast`, `Lunch`, `Dinner`, `Snack`), calories, protein, fat, carbs, `source_type` (`PreparedDish` | `Recipe` | `DirectProduct` | `Manual`), `source_id`, `servings`, idempotency_key.
 - `shopping_list_items`: ID, household_id, product_name, quantity, unit, is_purchased, added_by_user_id, updated_at.
 - `outbox_messages`: ID, event_type, payload (JSONB), status (`PENDING`, `PROCESSED`, `FAILED`), created_at, processed_at.
 - `idempotency_records`: idempotency_key (PK), request_path, status_code, response_body, created_at.
+
+---
+
+## 7. Refinement Pass Architecture (Completed 2026-12-02)
+
+### 7.1 AND / OR / Optional Recipe Ingredients
+- **Модель даних (`RecipeIngredient`):** `OptionGroupKey` (`varchar(64)?`), `GroupLabel` (`varchar(100)?`), `SortOrder` (`int`), `IsOptional` (`bool`):
+  - `OptionGroupKey == null && !IsOptional` → Обов'язковий AND-інгредієнт.
+  - `OptionGroupKey == null && IsOptional` → Опціональний окремий інгредієнт.
+  - `OptionGroupKey != null && !IsOptional` → Обов'язкова OR-група (обрати 1 альтернативу).
+  - `OptionGroupKey != null && IsOptional` → Опціональна OR-група (обрати 0 або 1 альтернативу).
+- **Сортування блоків (Missing-First):** `RecipeSummaryDto` повертає інгредієнти з групуванням за рівнями: (0) обов'язкові відсутні, (1) обов'язкові в наявності, (2) опціональні відсутні, (3) опціональні в наявності.
+- **UI:** `src/ediens-web/src/features/recipes/ingredientBlocks.ts` та `IngredientSelectionModal.tsx` (режими `'plan' | 'prepare' | 'eat'`).
+
+### 7.2 PreparedDish Lifecycle ("Готові страви")
+- **Розділення "Приготувати заготовку" та "Зʼїсти":**
+  - `POST /api/v1/households/{id}/prepared-dishes` (`PrepareRecipeRequest`) списує інгредієнти за FEFO та створює `PreparedDish` без запису в `MealLog` (toast: `«Заготовку створено!»`).
+  - `GET /api/v1/households/{id}/prepared-dishes`, `PATCH .../prepared-dishes/{dishId}`, `DELETE .../prepared-dishes/{dishId}` керують залишком порцій.
+  - На UI відображається через `PreparedDishesList.tsx` на `HomePage`; кнопка `«Приготувати заготовку»` на `RecipeDetailPage`.
+
+### 7.3 Unified Eat & Household-Member Splits
+- **Єдиний ендпоінт споживання:** `POST /api/v1/households/{id}/meals/eat` (`EatMealRequest` → `EatMealResponse`) підтримує три джерела: `"PreparedDish"`, `"Recipe"` та `"DirectProduct"`.
+- **Розподіл на членів домогосподарства:** масив `Consumers` (`MealConsumerInput(Guid UserId, decimal Amount)`) дозволяє записати споживання одночасно для кількох учасників. Кожен `UserId` суворо валідується як член домогосподарства з роллю `Owner` або `Member` (інакше `403 HOUSEHOLD_ACCESS_DENIED`).
+- **UI:** `EatModal.tsx` (єдине місце, де розташовується селектор прийому їжі `Сніданок | Обід | Вечеря | Перекус` та розподіл порцій між учасниками).
+
+### 7.4 Direct Product Eating
+- Споживання окремого продукту безпосередньо з інвентарю домогосподарства через `DirectProductPickerModal.tsx` → `EatModal` з `SourceType: "DirectProduct"` (FEFO-списання та автоматичний розрахунок КБЖВ).
+
+### 7.5 DailyNutritionSummary & Macro History
+- **Таблиця `daily_nutrition_summaries`:** щоденні агрегати (`TotalCalories/Protein/Fat/Carbs`, `MealsCount`, знімок `Target*`) з унікальним індексом `(UserId, Date)`.
+- **API:** `GET /api/v1/nutrition/history?from=YYYY-MM-DD&to=YYYY-MM-DD&householdId={guid}` (за замовчуванням останні 7 днів, максимум 90 днів).
+- **UI:** `MacroHistoryPanel.tsx` у `MacroTrackerView.tsx`.
+
+### 7.6 Layout, Navigation & Portal Modals
+- **Sidebar Remaining Calories:** індикатор `«Залишок калорій»` перенесено з `HomePage` у постійний `Sidebar` (`AppShell.tsx`) для десктопу та компактну верхню панель (`lg:hidden`) для мобільних пристроїв.
+- **Kitchen Readiness Removal:** метрику та компоненти `"Готовність кухні"` / `KitchenReadiness` / `ScoreRingCard` повністю видалено з інтерфейсу та кодової бази.
+- **Portal Modals:** `Modal.tsx` та `QuickActionSheet.tsx` рендеряться через `createPortal(..., document.body)` для запобігання проблемам зі `z-index` та stacking context.
 
 ---
 

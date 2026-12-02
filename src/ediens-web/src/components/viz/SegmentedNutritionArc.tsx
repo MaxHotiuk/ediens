@@ -10,6 +10,7 @@ export interface SegmentedNutritionArcProps {
   subtitle?: string;
   segments?: number;
   sweepDegrees?: number;
+  compact?: boolean;
   children?: ReactNode;
   className?: string;
 }
@@ -39,6 +40,7 @@ export function SegmentedNutritionArc({
   subtitle,
   segments = 26,
   sweepDegrees = 212,
+  compact = false,
   children,
   className,
 }: SegmentedNutritionArcProps) {
@@ -88,11 +90,17 @@ export function SegmentedNutritionArc({
   return (
     <div
       className={cn(
-        'rounded-[24px] border border-white/[0.06] bg-[#141916] p-5 sm:p-6',
+        'rounded-[24px] border border-white/[0.06] bg-[#141916]',
+        compact ? 'p-3.5' : 'p-5 sm:p-6',
         className
       )}
     >
-      <div className="relative mx-auto w-full max-w-[300px] select-none">
+      <div
+        className={cn(
+          'relative mx-auto w-full select-none',
+          compact ? 'max-w-[196px]' : 'max-w-[300px]'
+        )}
+      >
         <svg
           viewBox="0 0 280 180"
           className="block h-auto w-full overflow-visible"
@@ -125,26 +133,42 @@ export function SegmentedNutritionArc({
           })}
         </svg>
 
-        <div className="pointer-events-none absolute inset-x-6 bottom-2 flex flex-col items-center justify-end text-center">
+        <div
+          className={cn(
+            'pointer-events-none absolute inset-x-4 flex flex-col items-center justify-end text-center',
+            compact ? 'bottom-1' : 'inset-x-6 bottom-2'
+          )}
+        >
           <span
             className={cn(
-              'text-[10px] font-semibold uppercase tracking-[0.16em]',
+              'font-semibold uppercase tracking-[0.16em]',
+              compact ? 'text-[9px]' : 'text-[10px]',
               isOverTarget && mode === 'remaining' ? 'text-[#E85D5D]' : 'text-[#7E8B84]'
             )}
           >
             {resolvedLabel}
           </span>
-          <span className="mt-1 text-4xl font-bold leading-none tracking-tight text-[#F3F6F4] tabular-nums sm:text-[42px]">
+          <span
+            className={cn(
+              'font-bold leading-none tracking-tight text-[#F3F6F4] tabular-nums',
+              compact ? 'mt-0.5 text-2xl' : 'mt-1 text-4xl sm:text-[42px]'
+            )}
+          >
             {isOverTarget && mode === 'remaining' ? '+' : ''}
             {displayValue.toLocaleString('uk-UA')}
           </span>
-          <span className="mt-1.5 text-xs font-medium text-[#7E8B84] tabular-nums">
+          <span
+            className={cn(
+              'font-medium text-[#7E8B84] tabular-nums',
+              compact ? 'mt-1 text-[10px]' : 'mt-1.5 text-xs'
+            )}
+          >
             {resolvedSubtitle}
           </span>
         </div>
       </div>
 
-      {children ? <div className="mt-5">{children}</div> : null}
+      {children ? <div className={compact ? 'mt-3' : 'mt-5'}>{children}</div> : null}
     </div>
   );
 }

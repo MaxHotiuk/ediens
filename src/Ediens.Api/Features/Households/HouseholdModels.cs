@@ -30,6 +30,7 @@ public record UpdateHouseholdMemberRoleRequest(
 
 public record HouseholdMemberResponse(
     [property: JsonPropertyName("userId")] Guid UserId,
+    [property: JsonPropertyName("displayName")] string? DisplayName,
     [property: JsonPropertyName("email")] string Email,
     [property: JsonPropertyName("role")] string Role,
     [property: JsonPropertyName("joinedAt")] DateTime JoinedAt

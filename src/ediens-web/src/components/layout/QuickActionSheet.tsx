@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { ChefHat, PackagePlus, ShoppingCart, Utensils, X } from 'lucide-react';
 
 export type QuickActionType =
@@ -52,6 +53,27 @@ const QUICK_ACTIONS: QuickActionItem[] = [
   },
 ];
 
+function acquireBodyScrollLock() {
+  const prevCount = Number(document.body.dataset.modalCount || '0');
+  if (prevCount === 0) {
+    document.body.dataset.prevOverflow = document.body.style.overflow || '';
+    document.body.style.overflow = 'hidden';
+  }
+  document.body.dataset.modalCount = String(prevCount + 1);
+}
+
+function releaseBodyScrollLock() {
+  const currentCount = Number(document.body.dataset.modalCount || '1');
+  const nextCount = Math.max(0, currentCount - 1);
+  if (nextCount === 0) {
+    document.body.style.overflow = document.body.dataset.prevOverflow ?? '';
+    delete document.body.dataset.modalCount;
+    delete document.body.dataset.prevOverflow;
+  } else {
+    document.body.dataset.modalCount = String(nextCount);
+  }
+}
+
 export function QuickActionSheet({
   isOpen,
   onClose,
@@ -66,26 +88,25 @@ export function QuickActionSheet({
       }
     };
 
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    acquireBodyScrollLock();
     window.addEventListener('keydown', handleKeyDown);
 
     return () => {
-      document.body.style.overflow = previousOverflow;
+      releaseBodyScrollLock();
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [isOpen, onClose]);
 
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === 'undefined') return null;
 
   const handleActionClick = (action: QuickActionType) => {
     onClose();
     onSelectAction(action);
   };
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4"
+      className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="quick-action-sheet-title"
@@ -99,7 +120,7 @@ export function QuickActionSheet({
       />
 
       {/* Sheet / Dialog Surface */}
-      <div className="relative w-full sm:max-w-lg rounded-t-[28px] sm:rounded-card obsidian-glass bg-obsidian-card/95 shadow-[0_-12px_48px_rgba(0,0,0,0.75)] sm:shadow-[0_24px_64px_rgba(0,0,0,0.75)] px-5 pt-3 pb-7 sm:p-6 animate-slide-up sm:animate-fade-in">
+      <div className="relative z-10 w-full sm:max-w-lg max-h-[90dvh] overflow-y-auto overscroll-contain rounded-t-[28px] sm:rounded-card obsidian-glass bg-obsidian-card/95 shadow-[0_-12px_48px_rgba(0,0,0,0.75)] sm:shadow-[0_24px_64px_rgba(0,0,0,0.75)] px-5 pt-3 pb-[max(1.75rem,env(safe-area-inset-bottom))] sm:p-6 animate-slide-up sm:animate-fade-in">
         {/* Mobile drag pill */}
         <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-white/15 sm:hidden" />
 
@@ -156,6 +177,7 @@ export function QuickActionSheet({
           })}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

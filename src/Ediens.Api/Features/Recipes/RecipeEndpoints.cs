@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Ediens.Api.Common.Domain;
 using Ediens.Api.Common.Errors;
 using Ediens.Api.Data;
@@ -83,8 +84,7 @@ public static class RecipeEndpoints
             {
                 int expiringCount = 0;
                 decimal expiringWeightSum = 0m;
-                int missingCount = 0;
-                var ingredientDtos = new List<RecipeIngredientDto>();
+                var ingredientPairs = new List<(RecipeIngredient Entity, RecipeIngredientDto Dto)>();
 
                 foreach (var ingredient in recipe.Ingredients)
                 {
@@ -96,20 +96,19 @@ public static class RecipeEndpoints
                         reserve: false);
 
                     bool isAvailable = availableQty >= ingredient.Quantity;
-                    if (!isAvailable && !ingredient.IsOptional)
-                    {
-                        missingCount++;
-                    }
 
-                    ingredientDtos.Add(new RecipeIngredientDto(
+                    ingredientPairs.Add((ingredient, new RecipeIngredientDto(
                         ProductId: ingredient.ProductId,
                         ProductName: ingredient.Product?.Name ?? "Інгредієнт",
                         Quantity: ingredient.Quantity,
                         Unit: ingredient.Unit,
                         IsAvailable: isAvailable,
                         AvailableQuantity: availableQty,
-                        IsOptional: ingredient.IsOptional
-                    ));
+                        IsOptional: ingredient.IsOptional,
+                        OptionGroupKey: ingredient.OptionGroupKey,
+                        GroupLabel: ingredient.GroupLabel,
+                        SortOrder: ingredient.SortOrder
+                    )));
 
                     // Пріоритезуємо партії < 24 год (подвійна вага) та < 72 год
                     if (hasExpiring)
@@ -119,6 +118,7 @@ public static class RecipeEndpoints
                     }
                 }
 
+                var (ingredientDtos, missingCount) = SortIngredientsMissingFirst(ingredientPairs);
                 bool canCookImmediately = (missingCount == 0);
 
                 decimal expiringStockMatch = recipe.Ingredients.Count > 0
@@ -667,11 +667,15 @@ public static class RecipeEndpoints
                 .Where(i => i.HouseholdId == id && i.Quantity > 0 && i.ExpiresAt >= now)
                 .ToListAsync(ct);
 
-            var existing = await db.PlannedRecipes
+            var existingCandidates = await db.PlannedRecipes
                 .Include(p => p.Recipe)
                 .ThenInclude(r => r.Ingredients)
                 .ThenInclude(i => i.Product)
-                .FirstOrDefaultAsync(p => p.HouseholdId == id && p.RecipeId == request.RecipeId, ct);
+                .Where(p => p.HouseholdId == id && p.RecipeId == request.RecipeId)
+                .ToListAsync(ct);
+
+            var existing = existingCandidates.FirstOrDefault(p =>
+                AreChosenIngredientsEqual(p.ChosenIngredientsJson, request.ChosenIngredients));
 
             if (existing != null)
             {
@@ -709,6 +713,7 @@ public static class RecipeEndpoints
                 Servings = request.Servings,
                 PlannedDate = request.PlannedDate?.ToUniversalTime(),
                 Notes = request.Notes?.Trim(),
+                ChosenIngredientsJson = SerializeChosenIngredients(request.ChosenIngredients),
                 CreatedAt = now,
                 UpdatedAt = now
             };
@@ -784,6 +789,10 @@ public static class RecipeEndpoints
             if (request.Notes != null)
             {
                 planned.Notes = request.Notes.Trim();
+            }
+            if (request.ChosenIngredients != null)
+            {
+                planned.ChosenIngredientsJson = SerializeChosenIngredients(request.ChosenIngredients);
             }
             planned.UpdatedAt = DateTime.UtcNow;
 
@@ -1309,6 +1318,7 @@ public static class RecipeEndpoints
 
         if (request.Ingredients != null)
         {
+            var groupOptionality = new Dictionary<string, bool>(StringComparer.Ordinal);
             for (int i = 0; i < request.Ingredients.Count; i++)
             {
                 var ing = request.Ingredients[i];
@@ -1329,6 +1339,29 @@ public static class RecipeEndpoints
                 if (!UnitHelper.TryNormalizeToBaseUnit(ing.Unit, ing.Quantity, out _, out _))
                 {
                     errors[$"ingredients[{i}].unit"] = [$"Unit '{ing.Unit}' is invalid. Supported: {string.Join(", ", UnitHelper.SupportedShoppingUnits)}."];
+                }
+
+                if (!string.IsNullOrWhiteSpace(ing.OptionGroupKey))
+                {
+                    var normalizedGroupKey = ing.OptionGroupKey.Trim().ToLowerInvariant();
+                    if (normalizedGroupKey.Length > 64)
+                    {
+                        errors[$"ingredients[{i}].optionGroupKey"] = ["OptionGroupKey cannot exceed 64 characters."];
+                    }
+                    else if (groupOptionality.TryGetValue(normalizedGroupKey, out var existingIsOptional) &&
+                             existingIsOptional != ing.IsOptional)
+                    {
+                        errors[$"ingredients[{i}].isOptional"] = [$"All ingredients in optionGroupKey '{normalizedGroupKey}' must have the same isOptional value."];
+                    }
+                    else
+                    {
+                        groupOptionality[normalizedGroupKey] = ing.IsOptional;
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(ing.GroupLabel) && ing.GroupLabel.Trim().Length > 100)
+                {
+                    errors[$"ingredients[{i}].groupLabel"] = ["GroupLabel cannot exceed 100 characters."];
                 }
             }
         }
@@ -1459,6 +1492,13 @@ public static class RecipeEndpoints
                 continue;
             }
 
+            var normalizedGroupKey = string.IsNullOrWhiteSpace(ingReq.OptionGroupKey)
+                ? null
+                : ingReq.OptionGroupKey.Trim().ToLowerInvariant();
+            var normalizedGroupLabel = string.IsNullOrWhiteSpace(ingReq.GroupLabel)
+                ? null
+                : ingReq.GroupLabel.Trim();
+
             result.Add(new RecipeIngredient
             {
                 Id = Guid.NewGuid(),
@@ -1467,17 +1507,33 @@ public static class RecipeEndpoints
                 Product = product,
                 Quantity = quantity,
                 Unit = unit,
-                IsOptional = ingReq.IsOptional
+                IsOptional = ingReq.IsOptional,
+                OptionGroupKey = normalizedGroupKey,
+                GroupLabel = normalizedGroupLabel,
+                SortOrder = ingReq.SortOrder
             });
+        }
 
-            decimal ratio = unit.Equals("pcs", StringComparison.OrdinalIgnoreCase)
-                ? quantity * UnitHelper.GetPieceWeightRatio(product.Name)
-                : quantity / 100.0m;
+        // Обчислюємо КБЖВ рецепту на 1 порцію: обов'язкові окремі інгредієнти + перша альтернатива кожної обов'язкової OR-групи
+        var macroIngredients = result
+            .Where(i => i.OptionGroupKey == null && !i.IsOptional)
+            .Concat(
+                result
+                    .Where(i => i.OptionGroupKey != null && !i.IsOptional)
+                    .GroupBy(i => i.OptionGroupKey!)
+                    .Select(g => g.OrderBy(i => i.SortOrder).ThenBy(i => i.ProductId).First())
+            );
 
-            totalCalories += product.CaloriesPer100g * ratio;
-            totalProtein += product.ProteinPer100g * ratio;
-            totalFat += product.FatPer100g * ratio;
-            totalCarbs += product.CarbsPer100g * ratio;
+        foreach (var ing in macroIngredients)
+        {
+            decimal ratio = ing.Unit.Equals("pcs", StringComparison.OrdinalIgnoreCase)
+                ? ing.Quantity * UnitHelper.GetPieceWeightRatio(ing.Product.Name)
+                : ing.Quantity / 100.0m;
+
+            totalCalories += ing.Product.CaloriesPer100g * ratio;
+            totalProtein += ing.Product.ProteinPer100g * ratio;
+            totalFat += ing.Product.FatPer100g * ratio;
+            totalCarbs += ing.Product.CarbsPer100g * ratio;
         }
 
         return (
@@ -1495,19 +1551,22 @@ public static class RecipeEndpoints
     {
         int expiringCount = 0;
 
-        var ingredients = recipe.Ingredients
+        var ingredientPairs = recipe.Ingredients
             .Select(i =>
             {
                 if (reservationTracker == null)
                 {
-                    return new RecipeIngredientDto(
+                    return (i, new RecipeIngredientDto(
                         ProductId: i.ProductId,
                         ProductName: i.Product?.Name ?? "Інгредієнт",
                         Quantity: i.Quantity,
                         Unit: i.Unit,
                         IsAvailable: false,
                         AvailableQuantity: 0m,
-                        IsOptional: i.IsOptional);
+                        IsOptional: i.IsOptional,
+                        OptionGroupKey: i.OptionGroupKey,
+                        GroupLabel: i.GroupLabel,
+                        SortOrder: i.SortOrder));
                 }
 
                 var (availableQty, hasExpiring, _) = reservationTracker.CheckAndReserve(
@@ -1522,16 +1581,21 @@ public static class RecipeEndpoints
                     expiringCount++;
                 }
 
-                return new RecipeIngredientDto(
+                return (i, new RecipeIngredientDto(
                     ProductId: i.ProductId,
                     ProductName: i.Product?.Name ?? "Інгредієнт",
                     Quantity: i.Quantity,
                     Unit: i.Unit,
                     IsAvailable: availableQty >= i.Quantity,
                     AvailableQuantity: availableQty,
-                    IsOptional: i.IsOptional);
+                    IsOptional: i.IsOptional,
+                    OptionGroupKey: i.OptionGroupKey,
+                    GroupLabel: i.GroupLabel,
+                    SortOrder: i.SortOrder));
             })
             .ToList();
+
+        var (ingredients, _) = SortIngredientsMissingFirst(ingredientPairs);
 
         return new RecipeSummaryDto(
             Id: recipe.Id,
@@ -1571,27 +1635,41 @@ public static class RecipeEndpoints
 
     private static PlannedRecipeDto ToPlannedRecipeDto(PlannedRecipe planned, InventoryReservationTracker tracker)
     {
-        var ingredients = planned.Recipe.Ingredients
+        var servings = planned.Servings > 0 ? planned.Servings : 1;
+        var resolved = ResolvePlannedIngredients(planned, tracker);
+        var resolvedByIngId = resolved.ToDictionary(r => r.Ingredient.Id);
+
+        var ingredientPairs = planned.Recipe.Ingredients
             .Select(i =>
             {
-                var requiredQty = i.Quantity * planned.Servings;
-                var (availableQty, _, _) = tracker.CheckAndReserve(
-                    i.ProductId,
-                    i.Product?.Name,
-                    i.Unit,
-                    requiredQty,
-                    reserve: true);
+                var isResolved = resolvedByIngId.TryGetValue(i.Id, out var res);
+                var requiredQty = isResolved ? res!.RequiredQuantity : i.Quantity * servings;
+                var unit = isResolved ? res!.Unit : i.Unit;
+                var productId = isResolved ? res!.ProductId : i.ProductId;
+                var productName = isResolved ? res!.ProductName : (i.Product?.Name ?? "Інгредієнт");
 
-                return new RecipeIngredientDto(
-                    ProductId: i.ProductId,
-                    ProductName: i.Product?.Name ?? "Інгредієнт",
+                var (availableQty, _, _) = tracker.CheckAndReserve(
+                    productId,
+                    productName,
+                    unit,
+                    requiredQty,
+                    reserve: isResolved);
+
+                return (i, new RecipeIngredientDto(
+                    ProductId: productId,
+                    ProductName: string.IsNullOrWhiteSpace(productName) ? "Інгредієнт" : productName,
                     Quantity: requiredQty,
-                    Unit: i.Unit,
+                    Unit: unit,
                     IsAvailable: availableQty >= requiredQty,
                     AvailableQuantity: availableQty,
-                    IsOptional: i.IsOptional);
+                    IsOptional: i.IsOptional,
+                    OptionGroupKey: i.OptionGroupKey,
+                    GroupLabel: i.GroupLabel,
+                    SortOrder: i.SortOrder));
             })
             .ToList();
+
+        var (ingredients, _) = SortIngredientsMissingFirst(ingredientPairs);
 
         return new PlannedRecipeDto(
             Id: planned.Id,
@@ -1608,10 +1686,267 @@ public static class RecipeEndpoints
             Notes: planned.Notes,
             Ingredients: ingredients,
             CreatedAt: planned.CreatedAt,
-            UpdatedAt: planned.UpdatedAt);
+            UpdatedAt: planned.UpdatedAt,
+            ChosenIngredients: DeserializeChosenIngredients(planned.ChosenIngredientsJson));
     }
 
-    private sealed class InventoryReservationTracker
+    internal sealed record ResolvedPlannedIngredient(
+        RecipeIngredient Ingredient,
+        Guid ProductId,
+        string ProductName,
+        decimal RequiredQuantity,
+        string Unit);
+
+    internal static List<ResolvedPlannedIngredient> ResolvePlannedIngredients(
+        PlannedRecipe planned,
+        InventoryReservationTracker? tracker)
+    {
+        if (planned.Recipe?.Ingredients == null || planned.Recipe.Ingredients.Count == 0)
+        {
+            return [];
+        }
+
+        var servings = planned.Servings > 0 ? planned.Servings : 1;
+        var selections = DeserializeChosenIngredients(planned.ChosenIngredientsJson);
+        var resolved = new List<ResolvedPlannedIngredient>();
+
+        var blocks = planned.Recipe.Ingredients
+            .GroupBy(i => string.IsNullOrWhiteSpace(i.OptionGroupKey)
+                ? $"__single_{i.Id}"
+                : i.OptionGroupKey.Trim().ToLowerInvariant());
+
+        foreach (var block in blocks)
+        {
+            var items = block.OrderBy(i => i.SortOrder).ThenBy(i => i.ProductId).ToList();
+            var isOrGroup = !string.IsNullOrWhiteSpace(items[0].OptionGroupKey);
+            var blockIsOptional = isOrGroup ? items.All(i => i.IsOptional) : items[0].IsOptional;
+
+            if (!isOrGroup)
+            {
+                var ing = items[0];
+                var sel = FindMatchingSelection(selections, ing);
+                if (blockIsOptional && sel == null)
+                {
+                    continue;
+                }
+
+                resolved.Add(ToResolvedPlannedIngredient(ing, sel, servings));
+                continue;
+            }
+
+            RecipeIngredient? chosenIng = null;
+            ChosenIngredientSelection? chosenSel = null;
+            if (selections != null)
+            {
+                foreach (var ing in items)
+                {
+                    var sel = FindMatchingSelection(selections, ing);
+                    if (sel != null)
+                    {
+                        chosenIng = ing;
+                        chosenSel = sel;
+                        break;
+                    }
+                }
+            }
+
+            if (chosenIng != null)
+            {
+                resolved.Add(ToResolvedPlannedIngredient(chosenIng, chosenSel, servings));
+            }
+            else if (!blockIsOptional)
+            {
+                var defaultIng = items.FirstOrDefault(i =>
+                {
+                    if (tracker == null)
+                    {
+                        return false;
+                    }
+
+                    var requiredQty = i.Quantity * servings;
+                    var (availableQty, _, _) = tracker.CheckAndReserve(
+                        i.ProductId,
+                        i.Product?.Name,
+                        i.Unit,
+                        requiredQty,
+                        reserve: false);
+                    return availableQty >= requiredQty;
+                }) ?? items[0];
+
+                resolved.Add(ToResolvedPlannedIngredient(defaultIng, null, servings));
+            }
+        }
+
+        return resolved;
+    }
+
+    private static ResolvedPlannedIngredient ToResolvedPlannedIngredient(
+        RecipeIngredient ing,
+        ChosenIngredientSelection? sel,
+        int servings)
+    {
+        var baseQty = sel != null && sel.Quantity > 0m ? sel.Quantity : ing.Quantity;
+        var unit = sel != null && !string.IsNullOrWhiteSpace(sel.Unit) ? sel.Unit.Trim() : ing.Unit;
+        var productId = sel != null && sel.ProductId != Guid.Empty ? sel.ProductId : ing.ProductId;
+        var productName = sel != null && !string.IsNullOrWhiteSpace(sel.ProductName)
+            ? sel.ProductName.Trim()
+            : (ing.Product?.Name ?? string.Empty);
+
+        return new ResolvedPlannedIngredient(
+            Ingredient: ing,
+            ProductId: productId,
+            ProductName: productName,
+            RequiredQuantity: baseQty * servings,
+            Unit: unit);
+    }
+
+    private static ChosenIngredientSelection? FindMatchingSelection(
+        List<ChosenIngredientSelection>? selections,
+        RecipeIngredient ing)
+    {
+        if (selections == null || selections.Count == 0)
+        {
+            return null;
+        }
+
+        var byId = selections.FirstOrDefault(s => s.RecipeIngredientId != Guid.Empty && s.RecipeIngredientId == ing.Id);
+        if (byId != null)
+        {
+            return byId;
+        }
+
+        var ingGroupKey = string.IsNullOrWhiteSpace(ing.OptionGroupKey)
+            ? null
+            : ing.OptionGroupKey.Trim().ToLowerInvariant();
+
+        return selections.FirstOrDefault(s =>
+            s.RecipeIngredientId == Guid.Empty &&
+            s.ProductId != Guid.Empty &&
+            s.ProductId == ing.ProductId &&
+            string.Equals(
+                string.IsNullOrWhiteSpace(s.OptionGroupKey) ? null : s.OptionGroupKey.Trim().ToLowerInvariant(),
+                ingGroupKey,
+                StringComparison.Ordinal));
+    }
+
+    private static (List<RecipeIngredientDto> SortedDtos, int MissingBlockCount) SortIngredientsMissingFirst(
+        IEnumerable<(RecipeIngredient Entity, RecipeIngredientDto Dto)> items)
+    {
+        var itemList = items.ToList();
+        if (itemList.Count == 0)
+        {
+            return ([], 0);
+        }
+
+        int missingBlockCount = 0;
+
+        var blocks = itemList
+            .GroupBy(x => string.IsNullOrWhiteSpace(x.Entity.OptionGroupKey)
+                ? $"__single_{x.Entity.Id}"
+                : x.Entity.OptionGroupKey.Trim().ToLowerInvariant())
+            .Select(g =>
+            {
+                var sortedItems = g
+                    .OrderBy(x => x.Dto.IsAvailable ? 0 : 1)
+                    .ThenByDescending(x => x.Dto.Quantity > 0m
+                        ? Math.Min(1m, x.Dto.AvailableQuantity / x.Dto.Quantity)
+                        : 0m)
+                    .ThenBy(x => x.Dto.SortOrder)
+                    .ThenBy(x => x.Dto.ProductName, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(x => x.Dto.ProductId)
+                    .ToList();
+
+                var isOrGroup = !string.IsNullOrWhiteSpace(sortedItems[0].Entity.OptionGroupKey);
+                var blockIsAvailable = isOrGroup
+                    ? sortedItems.Any(x => x.Dto.IsAvailable)
+                    : sortedItems[0].Dto.IsAvailable;
+                var blockIsOptional = isOrGroup
+                    ? sortedItems.All(x => x.Dto.IsOptional)
+                    : sortedItems[0].Dto.IsOptional;
+
+                var priorityTier = (!blockIsAvailable, !blockIsOptional) switch
+                {
+                    (true, true) => 0,   // Required Missing
+                    (false, true) => 1,  // Required In-Stock
+                    (true, false) => 2,  // Optional Missing
+                    (false, false) => 3  // Optional In-Stock
+                };
+
+                if (!blockIsAvailable && !blockIsOptional)
+                {
+                    missingBlockCount++;
+                }
+
+                return new
+                {
+                    BlockKey = g.Key,
+                    PriorityTier = priorityTier,
+                    MinSortOrder = sortedItems.Min(x => x.Dto.SortOrder),
+                    DisplayName = sortedItems[0].Dto.GroupLabel ?? sortedItems[0].Dto.ProductName,
+                    Items = sortedItems
+                };
+            })
+            .OrderBy(b => b.PriorityTier)
+            .ThenBy(b => b.MinSortOrder)
+            .ThenBy(b => b.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(b => b.BlockKey, StringComparer.Ordinal)
+            .ToList();
+
+        var sortedDtos = blocks.SelectMany(b => b.Items.Select(x => x.Dto)).ToList();
+        return (sortedDtos, missingBlockCount);
+    }
+
+    private static string? SerializeChosenIngredients(List<ChosenIngredientSelection>? selections) =>
+        selections == null ? null : JsonSerializer.Serialize(selections);
+
+    private static List<ChosenIngredientSelection>? DeserializeChosenIngredients(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<List<ChosenIngredientSelection>>(json);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static bool AreChosenIngredientsEqual(string? existingJson, List<ChosenIngredientSelection>? incoming)
+    {
+        var existing = DeserializeChosenIngredients(existingJson);
+        if (existing == null && incoming == null)
+        {
+            return true;
+        }
+
+        if (existing == null || incoming == null || existing.Count != incoming.Count)
+        {
+            return false;
+        }
+
+        static List<(Guid RecipeIngredientId, Guid ProductId, decimal Quantity, string Unit, string? OptionGroupKey, bool IsOptional)> Normalize(
+            List<ChosenIngredientSelection> list) =>
+            list.Select(s => (
+                    s.RecipeIngredientId,
+                    s.ProductId,
+                    s.Quantity,
+                    Unit: (s.Unit ?? string.Empty).Trim().ToLowerInvariant(),
+                    OptionGroupKey: string.IsNullOrWhiteSpace(s.OptionGroupKey) ? null : s.OptionGroupKey.Trim().ToLowerInvariant(),
+                    s.IsOptional))
+                .OrderBy(x => x.RecipeIngredientId)
+                .ThenBy(x => x.ProductId)
+                .ThenBy(x => x.Unit)
+                .ToList();
+
+        return Normalize(existing).SequenceEqual(Normalize(incoming));
+    }
+
+    internal sealed class InventoryReservationTracker
     {
         private readonly List<(InventoryItem Item, decimal Remaining)> _batches;
         private readonly DateTime _now;
@@ -1692,11 +2027,10 @@ public static class RecipeEndpoints
                 if (planned.Recipe?.Ingredients == null)
                     continue;
 
-                var servings = planned.Servings > 0 ? planned.Servings : 1;
-                foreach (var ing in planned.Recipe.Ingredients)
+                var resolved = ResolvePlannedIngredients(planned, this);
+                foreach (var item in resolved)
                 {
-                    var requiredQty = ing.Quantity * servings;
-                    CheckAndReserve(ing.ProductId, ing.Product?.Name, ing.Unit, requiredQty, reserve: true);
+                    CheckAndReserve(item.ProductId, item.ProductName, item.Unit, item.RequiredQuantity, reserve: true);
                 }
             }
         }

@@ -151,78 +151,75 @@ export function TransferReviewModal({
         </div>
       }
       description="Перевірте зону зберігання та термін придатності перед додаванням на склад."
+      footer={
+        <Button
+          variant="primary"
+          size="pill-lg"
+          type="submit"
+          form="transfer-review-form"
+          loading={isSubmitting}
+          icon={<PackageCheck className="h-4 w-4" />}
+          disabled={configs.length === 0 || isSubmitting}
+          className="w-full"
+        >
+          Підтвердити перенесення ({configs.length})
+        </Button>
+      }
     >
-      <form onSubmit={handleSubmit} className="space-y-4">
-        <div className="space-y-3 max-h-[55vh] overflow-y-auto pr-1">
-          {configs.map((cfg) => (
-            <div
-              key={cfg.itemId}
-              className="p-4 rounded-[20px] border border-white/[0.06] bg-[#151A17] space-y-3"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="font-semibold text-[#F3F6F4] text-sm truncate">
-                    {cfg.productName}
-                  </div>
-                  <div className="text-xs text-[#8D9B93] mt-0.5 tabular-nums-clean">
-                    {cfg.quantity} {formatUnit(cfg.unit)} • {cfg.zoneLabel}
-                  </div>
+      <form id="transfer-review-form" onSubmit={handleSubmit} className="space-y-3">
+        {configs.map((cfg) => (
+          <div
+            key={cfg.itemId}
+            className="p-4 rounded-[20px] border border-white/[0.06] bg-[#151A17] space-y-3"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="font-semibold text-[#F3F6F4] text-sm truncate">
+                  {cfg.productName}
                 </div>
-              </div>
-
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                {/* Clean Zone FilterChips */}
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {(
-                    [
-                      { id: 'Fridge', label: 'Холодильник', icon: <Refrigerator className="h-3.5 w-3.5" /> },
-                      { id: 'Freezer', label: 'Морозилка', icon: <Snowflake className="h-3.5 w-3.5" /> },
-                      { id: 'Pantry', label: 'Комора', icon: <Archive className="h-3.5 w-3.5" /> },
-                    ] as const
-                  ).map((zone) => (
-                    <FilterChip
-                      key={zone.id}
-                      active={cfg.location === zone.id}
-                      icon={zone.icon}
-                      onClick={() => handleLocationChange(cfg.itemId, zone.id)}
-                      className="h-8 px-3 text-xs"
-                    >
-                      {zone.label}
-                    </FilterChip>
-                  ))}
-                </div>
-
-                {/* Expiry Date Input */}
-                <div className="w-full sm:w-44 shrink-0">
-                  <Input
-                    pill
-                    type="date"
-                    value={cfg.expiresAt}
-                    onChange={(e) => handleExpiryChange(cfg.itemId, e.target.value)}
-                    prefixIcon={<Calendar className="h-3.5 w-3.5 text-[#7E8B84]" />}
-                    aria-label={`Термін придатності для ${cfg.productName}`}
-                    className="h-9 py-1.5 text-xs font-mono [color-scheme:dark]"
-                  />
+                <div className="text-xs text-[#8D9B93] mt-0.5 tabular-nums-clean">
+                  {cfg.quantity} {formatUnit(cfg.unit)} • {cfg.zoneLabel}
                 </div>
               </div>
             </div>
-          ))}
-        </div>
 
-        {/* Single Full-Width Lime-Mint Primary CTA */}
-        <div className="pt-2">
-          <Button
-            variant="primary"
-            size="pill-lg"
-            type="submit"
-            loading={isSubmitting}
-            icon={<PackageCheck className="h-4 w-4" />}
-            disabled={configs.length === 0 || isSubmitting}
-            className="w-full"
-          >
-            Підтвердити перенесення ({configs.length})
-          </Button>
-        </div>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              {/* Clean Zone FilterChips */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'Fridge', label: 'Холодильник', icon: <Refrigerator className="h-3.5 w-3.5" /> },
+                    { id: 'Freezer', label: 'Морозилка', icon: <Snowflake className="h-3.5 w-3.5" /> },
+                    { id: 'Pantry', label: 'Комора', icon: <Archive className="h-3.5 w-3.5" /> },
+                  ] as const
+                ).map((zone) => (
+                  <FilterChip
+                    key={zone.id}
+                    active={cfg.location === zone.id}
+                    icon={zone.icon}
+                    onClick={() => handleLocationChange(cfg.itemId, zone.id)}
+                    className="h-8 px-3 text-xs"
+                  >
+                    {zone.label}
+                  </FilterChip>
+                ))}
+              </div>
+
+              {/* Expiry Date Input */}
+              <div className="w-full sm:w-44 shrink-0">
+                <Input
+                  pill
+                  type="date"
+                  value={cfg.expiresAt}
+                  onChange={(e) => handleExpiryChange(cfg.itemId, e.target.value)}
+                  prefixIcon={<Calendar className="h-3.5 w-3.5 text-[#7E8B84]" />}
+                  aria-label={`Термін придатності для ${cfg.productName}`}
+                  className="h-9 py-1.5 text-xs font-mono [color-scheme:dark]"
+                />
+              </div>
+            </div>
+          </div>
+        ))}
       </form>
     </Modal>
   );

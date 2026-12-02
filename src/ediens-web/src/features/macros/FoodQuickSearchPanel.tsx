@@ -17,6 +17,7 @@ import {
   Refrigerator,
   Search,
   Sparkles,
+  Utensils,
   X,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
@@ -31,6 +32,8 @@ export interface FoodQuickSearchPanelProps {
   frequentMeals: FrequentMealSuggestion[];
   onSelectCatalogProduct: (product: ProductCatalogItem) => void;
   onSelectInventoryItem: (item: InventoryItem) => void;
+  onEatCatalogProduct?: (product: ProductCatalogItem) => void;
+  onEatInventoryItem?: (item: InventoryItem) => void;
   onQuickRepeatMeal: (suggestion: FrequentMealSuggestion) => void;
   onEditFrequentMeal: (suggestion: FrequentMealSuggestion) => void;
   onQuickCustomEntry: (initialName?: string) => void;
@@ -41,6 +44,8 @@ export function FoodQuickSearchPanel({
   frequentMeals,
   onSelectCatalogProduct,
   onSelectInventoryItem,
+  onEatCatalogProduct,
+  onEatInventoryItem,
   onQuickRepeatMeal,
   onEditFrequentMeal,
   onQuickCustomEntry,
@@ -131,6 +136,15 @@ export function FoodQuickSearchPanel({
     onQuickCustomEntry(trimmedQuery || undefined);
   };
 
+  const handleEatProductQuickClick = () => {
+    if (isSearchActive && searchResults.length > 0 && onEatCatalogProduct) {
+      onEatCatalogProduct(searchResults[0]);
+      return;
+    }
+    setShowInventoryPicker(true);
+    loadInventory();
+  };
+
   const visibleInventory = isSearchActive
     ? inventoryItems.filter((item) =>
         item.productName.toLowerCase().includes(trimmedQuery.toLowerCase())
@@ -165,8 +179,8 @@ export function FoodQuickSearchPanel({
         )}
       </div>
 
-      {/* Two equal-width dark pill quick-action buttons (Screen 2 Rhythm) */}
-      <div className="grid grid-cols-2 gap-2.5">
+      {/* Quick-action pill buttons */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
         <button
           type="button"
           onClick={handleQuickCustomClick}
@@ -190,6 +204,17 @@ export function FoodQuickSearchPanel({
           <Refrigerator className="h-4 w-4 shrink-0 text-[#52D6A8]" />
           <span className="truncate">З запасів</span>
         </button>
+
+        {(onEatCatalogProduct || onEatInventoryItem) && (
+          <button
+            type="button"
+            onClick={handleEatProductQuickClick}
+            className="col-span-2 sm:col-span-1 flex h-11 items-center justify-center gap-2 rounded-full border border-[#C8F560]/30 bg-[#C8F560]/10 px-4 text-xs sm:text-sm font-medium text-[#C8F560] transition-all hover:border-[#C8F560]/55 hover:bg-[#C8F560]/15 active:scale-[0.98]"
+          >
+            <Utensils className="h-4 w-4 shrink-0" />
+            <span className="truncate">Зʼїсти продукт</span>
+          </button>
+        )}
       </div>
 
       {/* Inventory Quick-Pick Panel */}
@@ -256,10 +281,24 @@ export function FoodQuickSearchPanel({
                         className="hidden sm:inline-flex"
                       />
                     }
-                    actionIcon={<Plus className="h-4 w-4" />}
-                    actionLabel={`Додати ${item.productName} до прийому їжі`}
+                    actionIcon={
+                      onEatInventoryItem ? (
+                        <Utensils className="h-4 w-4 text-[#C8F560]" />
+                      ) : (
+                        <Plus className="h-4 w-4" />
+                      )
+                    }
+                    actionLabel={
+                      onEatInventoryItem
+                        ? `Зʼїсти ${item.productName}`
+                        : `Додати ${item.productName} до прийому їжі`
+                    }
                     onAction={() => {
-                      onSelectInventoryItem(item);
+                      if (onEatInventoryItem) {
+                        onEatInventoryItem(item);
+                      } else {
+                        onSelectInventoryItem(item);
+                      }
                       setShowInventoryPicker(false);
                     }}
                     onClick={() => {
@@ -315,9 +354,23 @@ export function FoodQuickSearchPanel({
                     title={product.name}
                     metadata={`${Math.round(product.caloriesPer100g)} ккал · Б ${Math.round(product.proteinPer100g)}г · В ${Math.round(product.carbsPer100g)}г · Ж ${Math.round(product.fatPer100g)}г`}
                     aspectRatio="4/3"
-                    actionIcon={<Plus className="h-4 w-4" />}
-                    actionLabel={`Вибрати ${product.name}`}
-                    onAction={() => onSelectCatalogProduct(product)}
+                    actionIcon={
+                      onEatCatalogProduct ? (
+                        <Utensils className="h-4 w-4 text-[#C8F560]" />
+                      ) : (
+                        <Plus className="h-4 w-4" />
+                      )
+                    }
+                    actionLabel={
+                      onEatCatalogProduct
+                        ? `Зʼїсти ${product.name}`
+                        : `Вибрати ${product.name}`
+                    }
+                    onAction={() =>
+                      onEatCatalogProduct
+                        ? onEatCatalogProduct(product)
+                        : onSelectCatalogProduct(product)
+                    }
                     onClick={() => onSelectCatalogProduct(product)}
                   />
                 ))}
@@ -344,9 +397,23 @@ export function FoodQuickSearchPanel({
                           </span>
                         ) : undefined
                       }
-                      actionIcon={<Plus className="h-4 w-4" />}
-                      actionLabel={`Вибрати ${product.name}`}
-                      onAction={() => onSelectCatalogProduct(product)}
+                      actionIcon={
+                        onEatCatalogProduct ? (
+                          <Utensils className="h-4 w-4 text-[#C8F560]" />
+                        ) : (
+                          <Plus className="h-4 w-4" />
+                        )
+                      }
+                      actionLabel={
+                        onEatCatalogProduct
+                          ? `Зʼїсти ${product.name}`
+                          : `Вибрати ${product.name}`
+                      }
+                      onAction={() =>
+                        onEatCatalogProduct
+                          ? onEatCatalogProduct(product)
+                          : onSelectCatalogProduct(product)
+                      }
                       onClick={() => onSelectCatalogProduct(product)}
                     />
                   ))}

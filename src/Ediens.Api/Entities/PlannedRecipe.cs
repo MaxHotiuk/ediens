@@ -16,6 +16,7 @@ public class PlannedRecipe
     public int Servings { get; set; } = 1;
     public DateTime? PlannedDate { get; set; }
     public string? Notes { get; set; }
+    public string? ChosenIngredientsJson { get; set; }
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;

@@ -196,6 +196,8 @@ public class MealLogConfiguration : IEntityTypeConfiguration<MealLog>
         builder.Property(e => e.Protein).HasPrecision(6, 2).IsRequired();
         builder.Property(e => e.Fat).HasPrecision(6, 2).IsRequired();
         builder.Property(e => e.Carbs).HasPrecision(6, 2).IsRequired();
+        builder.Property(e => e.SourceType).HasMaxLength(32);
+        builder.Property(e => e.Servings).HasPrecision(8, 2);
         builder.Property(e => e.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
         builder.Property(e => e.LoggedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
 
@@ -209,7 +211,13 @@ public class MealLogConfiguration : IEntityTypeConfiguration<MealLog>
             .HasForeignKey(e => e.UserId)
             .OnDelete(DeleteBehavior.Cascade);
 
+        builder.HasOne(e => e.Household)
+            .WithMany()
+            .HasForeignKey(e => e.HouseholdId)
+            .OnDelete(DeleteBehavior.SetNull);
+
         builder.HasIndex(e => new { e.UserId, e.LoggedAt }).HasDatabaseName("idx_meal_logs_user_date");
+        builder.HasIndex(e => e.HouseholdId).HasDatabaseName("idx_meal_logs_household");
     }
 }
 
@@ -276,6 +284,9 @@ public class RecipeIngredientConfiguration : IEntityTypeConfiguration<RecipeIngr
 
         builder.Property(e => e.Quantity).HasPrecision(10, 2).IsRequired();
         builder.Property(e => e.Unit).HasMaxLength(10).IsRequired();
+        builder.Property(e => e.OptionGroupKey).HasMaxLength(64);
+        builder.Property(e => e.GroupLabel).HasMaxLength(100);
+        builder.Property(e => e.SortOrder).HasDefaultValue(0).IsRequired();
 
         builder.HasOne(e => e.Recipe)
             .WithMany(r => r.Ingredients)
@@ -289,6 +300,7 @@ public class RecipeIngredientConfiguration : IEntityTypeConfiguration<RecipeIngr
 
         builder.HasIndex(e => e.RecipeId).HasDatabaseName("idx_recipe_ingredients_recipe");
         builder.HasIndex(e => e.ProductId).HasDatabaseName("idx_recipe_ingredients_product");
+        builder.HasIndex(e => new { e.RecipeId, e.OptionGroupKey }).HasDatabaseName("idx_recipe_ingredients_recipe_group");
     }
 }
 
@@ -376,6 +388,7 @@ public class PlannedRecipeConfiguration : IEntityTypeConfiguration<PlannedRecipe
 
         builder.Property(e => e.Servings).IsRequired().HasDefaultValue(1);
         builder.Property(e => e.Notes).HasMaxLength(500);
+        builder.Property(e => e.ChosenIngredientsJson).HasColumnType("jsonb");
         builder.Property(e => e.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
         builder.Property(e => e.UpdatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
 
@@ -391,5 +404,81 @@ public class PlannedRecipeConfiguration : IEntityTypeConfiguration<PlannedRecipe
 
         builder.HasIndex(e => new { e.HouseholdId, e.RecipeId })
             .HasDatabaseName("idx_planned_recipes_household_recipe");
+    }
+}
+
+public class PreparedDishConfiguration : IEntityTypeConfiguration<PreparedDish>
+{
+    public void Configure(EntityTypeBuilder<PreparedDish> builder)
+    {
+        builder.ToTable("prepared_dishes", t =>
+        {
+            t.HasCheckConstraint("chk_prepared_dishes_total_servings", "\"TotalServings\" > 0");
+            t.HasCheckConstraint("chk_prepared_dishes_remaining_servings", "\"RemainingServings\" >= 0 AND \"RemainingServings\" <= \"TotalServings\"");
+        });
+        builder.HasKey(e => e.Id);
+
+        builder.Property(e => e.Name).HasMaxLength(255).IsRequired();
+        builder.Property(e => e.TotalServings).IsRequired();
+        builder.Property(e => e.RemainingServings).IsRequired();
+        builder.Property(e => e.CaloriesPerServing).HasPrecision(7, 2).IsRequired();
+        builder.Property(e => e.ProteinPerServing).HasPrecision(6, 2).IsRequired();
+        builder.Property(e => e.FatPerServing).HasPrecision(6, 2).IsRequired();
+        builder.Property(e => e.CarbsPerServing).HasPrecision(6, 2).IsRequired();
+        builder.Property(e => e.ChosenIngredientsJson).HasColumnType("jsonb").IsRequired();
+        builder.Property(e => e.PreparedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
+        builder.Property(e => e.ExpiresAt).IsRequired();
+        builder.Property(e => e.Version).IsRowVersion();
+        builder.Property(e => e.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
+        builder.Property(e => e.UpdatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+        builder.HasOne(e => e.Household)
+            .WithMany()
+            .HasForeignKey(e => e.HouseholdId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasOne(e => e.Recipe)
+            .WithMany()
+            .HasForeignKey(e => e.RecipeId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasOne(e => e.PreparedByUser)
+            .WithMany()
+            .HasForeignKey(e => e.PreparedByUserId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasIndex(e => new { e.HouseholdId, e.RemainingServings })
+            .HasFilter("\"RemainingServings\" > 0")
+            .HasDatabaseName("idx_prepared_dishes_household_active");
+    }
+}
+
+public class DailyNutritionSummaryConfiguration : IEntityTypeConfiguration<DailyNutritionSummary>
+{
+    public void Configure(EntityTypeBuilder<DailyNutritionSummary> builder)
+    {
+        builder.ToTable("daily_nutrition_summaries");
+        builder.HasKey(e => e.Id);
+
+        builder.Property(e => e.Date).IsRequired();
+        builder.Property(e => e.TotalCalories).HasPrecision(8, 2).IsRequired();
+        builder.Property(e => e.TotalProtein).HasPrecision(7, 2).IsRequired();
+        builder.Property(e => e.TotalFat).HasPrecision(7, 2).IsRequired();
+        builder.Property(e => e.TotalCarbs).HasPrecision(7, 2).IsRequired();
+        builder.Property(e => e.MealsCount).IsRequired();
+        builder.Property(e => e.TargetCalories).HasPrecision(8, 2).IsRequired();
+        builder.Property(e => e.TargetProtein).HasPrecision(7, 2).IsRequired();
+        builder.Property(e => e.TargetFat).HasPrecision(7, 2).IsRequired();
+        builder.Property(e => e.TargetCarbs).HasPrecision(7, 2).IsRequired();
+        builder.Property(e => e.UpdatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+        builder.HasOne(e => e.User)
+            .WithMany()
+            .HasForeignKey(e => e.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasIndex(e => new { e.UserId, e.Date })
+            .IsUnique()
+            .HasDatabaseName("uq_daily_nutrition_summaries_user_date");
     }
 }

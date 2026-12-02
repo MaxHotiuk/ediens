@@ -12,6 +12,9 @@ export interface IngredientRowState {
   quantity: string;
   unit: MeasurementUnit;
   isOptional?: boolean;
+  optionGroupKey?: string | null;
+  groupLabel?: string | null;
+  sortOrder?: number;
   caloriesPer100g?: number;
   proteinPer100g?: number;
   fatPer100g?: number;
@@ -25,6 +28,7 @@ export interface IngredientRowEditorProps {
   onSelectProduct: (product: ProductCatalogItem) => void;
   onFieldChange: (field: 'quantity' | 'unit', value: string) => void;
   onToggleOptional: (isOptional: boolean) => void;
+  onOptionGroupChange: (optionGroupKey: string | null, groupLabel: string | null) => void;
   onRemove: () => void;
   onRequestCreateProduct: (initialName: string) => void;
 }
@@ -36,6 +40,7 @@ export function IngredientRowEditor({
   onSelectProduct,
   onFieldChange,
   onToggleOptional,
+  onOptionGroupChange,
   onRemove,
   onRequestCreateProduct,
 }: IngredientRowEditorProps) {
@@ -217,27 +222,78 @@ export function IngredientRowEditor({
         </div>
       </div>
 
-      {/* Optional Ingredient Toggle */}
-      <button
-        type="button"
-        onClick={() => onToggleOptional(!row.isOptional)}
-        aria-pressed={Boolean(row.isOptional)}
-        className={cn(
-          'inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-medium transition-colors',
-          row.isOptional
-            ? 'border-[#52D6A8]/40 bg-[#52D6A8]/12 text-[#52D6A8]'
-            : 'border-white/[0.06] bg-[#151A17] text-[#7E8B84] hover:text-[#D7DFDA]'
-        )}
-      >
-        <span
+      {/* Optional & OR Choice Group Controls */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => onToggleOptional(!row.isOptional)}
+          aria-pressed={Boolean(row.isOptional)}
           className={cn(
-            'h-1.5 w-1.5 rounded-full',
-            row.isOptional ? 'bg-[#52D6A8]' : 'bg-[#7E8B84]/50'
+            'inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-medium transition-colors',
+            row.isOptional
+              ? 'border-[#52D6A8]/40 bg-[#52D6A8]/12 text-[#52D6A8]'
+              : 'border-white/[0.06] bg-[#151A17] text-[#7E8B84] hover:text-[#D7DFDA]'
           )}
-          aria-hidden="true"
-        />
-        <span>Опційно (спеції або зелень)</span>
-      </button>
+        >
+          <span
+            className={cn(
+              'h-1.5 w-1.5 rounded-full',
+              row.isOptional ? 'bg-[#52D6A8]' : 'bg-[#7E8B84]/50'
+            )}
+            aria-hidden="true"
+          />
+          <span>Опційно (спеції або зелень)</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            const isOrActive = row.optionGroupKey !== null && row.optionGroupKey !== undefined;
+            if (isOrActive) {
+              onOptionGroupChange(null, null);
+            } else {
+              onOptionGroupChange('base', 'Оберіть основу');
+            }
+          }}
+          aria-pressed={row.optionGroupKey !== null && row.optionGroupKey !== undefined}
+          className={cn(
+            'inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-medium transition-colors',
+            row.optionGroupKey !== null && row.optionGroupKey !== undefined
+              ? 'border-[#C8F560]/45 bg-[#C8F560]/12 text-[#C8F560]'
+              : 'border-white/[0.06] bg-[#151A17] text-[#7E8B84] hover:text-[#D7DFDA]'
+          )}
+        >
+          <span
+            className={cn(
+              'h-1.5 w-1.5 rounded-full',
+              row.optionGroupKey !== null && row.optionGroupKey !== undefined
+                ? 'bg-[#C8F560]'
+                : 'bg-[#7E8B84]/50'
+            )}
+            aria-hidden="true"
+          />
+          <span>Група вибору (OR)</span>
+        </button>
+      </div>
+
+      {row.optionGroupKey !== null && row.optionGroupKey !== undefined && (
+        <div className="grid grid-cols-1 gap-2 pt-0.5 sm:grid-cols-2">
+          <Input
+            placeholder="Ключ групи (напр. base)"
+            value={row.optionGroupKey}
+            onChange={(e) => onOptionGroupChange(e.target.value, row.groupLabel ?? null)}
+            aria-label="Ключ групи вибору"
+            className="text-xs"
+          />
+          <Input
+            placeholder="Назва групи (напр. Оберіть основу)"
+            value={row.groupLabel ?? ''}
+            onChange={(e) => onOptionGroupChange(row.optionGroupKey ?? 'base', e.target.value)}
+            aria-label="Назва групи вибору"
+            className="text-xs"
+          />
+        </div>
+      )}
     </div>
   );
 }
