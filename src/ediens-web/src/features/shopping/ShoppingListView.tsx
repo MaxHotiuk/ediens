@@ -17,19 +17,33 @@ import { ShoppingItemRow } from './ShoppingItemRow';
 import { TransferReviewModal } from './TransferReviewModal';
 import { Button } from '../../components/ui/Button';
 import { FilterChip } from '../../components/ui/Badge';
-import { Input, PillSearchInput, Select } from '../../components/ui/Input';
+import { PillSearchInput } from '../../components/ui/Input';
 import { Card, CardContent } from '../../components/ui/Card';
 import { cn } from '../../lib/utils';
 import {
   Plus,
+  Minus,
   Trash2,
   CheckCheck,
   PackageCheck,
   Search,
   Loader2,
-  RefreshCw,
   CalendarCheck,
+  ChevronDown,
+  Check,
 } from 'lucide-react';
+
+const SHOPPING_UNIT_OPTIONS: readonly {
+  value: ShoppingMeasurementUnit;
+  label: string;
+  fullLabel: string;
+}[] = [
+  { value: 'pcs', label: 'шт', fullLabel: 'Штуки (шт)' },
+  { value: 'g', label: 'г', fullLabel: 'Грами (г)' },
+  { value: 'kg', label: 'кг', fullLabel: 'Кілограми (кг)' },
+  { value: 'ml', label: 'мл', fullLabel: 'Мілілітри (мл)' },
+  { value: 'l', label: 'л', fullLabel: 'Літри (л)' },
+];
 
 const SHOPPING_EVENT_SOURCE = 'shopping-list';
 
@@ -69,7 +83,52 @@ export function ShoppingListView({ householdId, onShowToast }: ShoppingListViewP
   const [selectedCatalogName, setSelectedCatalogName] = useState<string | null>(null);
   const [newQuantity, setNewQuantity] = useState('1');
   const [newUnit, setNewUnit] = useState<ShoppingMeasurementUnit>('pcs');
+  const [isUnitDropdownOpen, setIsUnitDropdownOpen] = useState(false);
+  const unitDropdownRef = useRef<HTMLDivElement>(null);
   const [filterMode, setFilterMode] = useState<'all' | 'pending' | 'purchased'>('all');
+
+  useEffect(() => {
+    if (!isUnitDropdownOpen) return;
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (unitDropdownRef.current && !unitDropdownRef.current.contains(event.target as Node)) {
+        setIsUnitDropdownOpen(false);
+      }
+    };
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setIsUnitDropdownOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [isUnitDropdownOpen]);
+
+  const quantityStep = newUnit === 'g' || newUnit === 'ml' ? 100 : 1;
+
+  const handleStepQuantity = (direction: -1 | 1) => {
+    const current = Number.parseFloat(newQuantity);
+    const safeCurrent = Number.isFinite(current) && current > 0 ? current : 0;
+    const minValue = quantityStep === 100 ? 100 : 1;
+    const next =
+      direction > 0
+        ? safeCurrent + quantityStep
+        : Math.max(minValue, safeCurrent - quantityStep);
+    setNewQuantity(String(Number(next.toFixed(2))));
+  };
+
+  const handleSelectUnit = (unit: ShoppingMeasurementUnit) => {
+    const wasLargeStep = newUnit === 'g' || newUnit === 'ml';
+    const isLargeStep = unit === 'g' || unit === 'ml';
+    if (!wasLargeStep && isLargeStep && newQuantity === '1') {
+      setNewQuantity('100');
+    } else if (wasLargeStep && !isLargeStep && newQuantity === '100') {
+      setNewQuantity('1');
+    }
+    setNewUnit(unit);
+    setIsUnitDropdownOpen(false);
+  };
 
   // Product catalog autocomplete state for quick-add
   const [catalogResults, setCatalogResults] = useState<ProductCatalogItem[]>([]);
@@ -408,53 +467,28 @@ export function ShoppingListView({ householdId, onShowToast }: ShoppingListViewP
   const purchasedCount = items.filter((i) => i.isPurchased).length;
 
   return (
-    <div className="space-y-5 animate-fade-in">
-      {/* Header & 2 Clean Dark Pill Secondary Controls */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-[#F3F6F4]">Список покупок</h1>
-          <p className="text-xs text-[#8D9B93] mt-0.5">
-            Плануйте покупки разом із домогосподарством та переносьте придбане в запаси.
-          </p>
-        </div>
+    <div className="space-y-3.5 sm:space-y-5 animate-fade-in">
+      {/* Header & Compact Planned-Sync Pill */}
+      <div className="flex items-center justify-between gap-2.5">
+        <h1 className="text-2xl font-bold tracking-tight text-[#F3F6F4] truncate">
+          Список покупок
+        </h1>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            loading={isSyncingPlanned}
-            icon={<CalendarCheck className="h-3.5 w-3.5 text-[#52D6A8]" />}
-            onClick={handleSyncPlannedClick}
-          >
-            З запланованих страв
-          </Button>
-
-          {purchasedCount > 0 ? (
-            <Button
-              variant="secondary"
-              size="sm"
-              icon={<Trash2 className="h-3.5 w-3.5 text-[#E85D5D]" />}
-              onClick={handleClearPurchased}
-            >
-              Очистити куплені
-            </Button>
-          ) : (
-            <Button
-              variant="secondary"
-              size="sm"
-              icon={<RefreshCw className={cn('h-3.5 w-3.5 text-[#A8B5AE]', isLoading && 'animate-spin')} />}
-              onClick={() => loadItems()}
-              disabled={isLoading}
-            >
-              Оновити
-            </Button>
-          )}
-        </div>
+        <Button
+          variant="secondary"
+          size="sm"
+          loading={isSyncingPlanned}
+          icon={<CalendarCheck className="h-3.5 w-3.5 text-[#52D6A8]" />}
+          onClick={handleSyncPlannedClick}
+          className="shrink-0 h-8 sm:h-9 px-2.5 sm:px-3 text-xs"
+        >
+          З запланованих страв
+        </Button>
       </div>
 
-      {/* Full-Width Pill Quick-Add Bar with Catalog Autocomplete */}
-      <form onSubmit={handleAddItem} className="space-y-2.5">
-        <div className="flex flex-col sm:flex-row gap-2.5">
+      {/* Compact Quick-Add Bar with Catalog Autocomplete */}
+      <form onSubmit={handleAddItem} className="space-y-2">
+        <div className="flex flex-col sm:flex-row gap-2">
           <div className="w-full sm:flex-1 relative" ref={autocompleteRef}>
             <PillSearchInput
               ref={quickAddInputRef}
@@ -476,6 +510,7 @@ export function ShoppingListView({ householdId, onShowToast }: ShoppingListViewP
               }}
               autoComplete="off"
               aria-label="Додати товар до списку покупок"
+              className="h-9 sm:h-10 text-xs sm:text-sm"
             />
             {isSearchingCatalog && (
               <div className="absolute right-3.5 top-1/2 -translate-y-1/2">
@@ -512,40 +547,102 @@ export function ShoppingListView({ householdId, onShowToast }: ShoppingListViewP
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <div className="w-24">
-              <Input
-                pill
+            {/* Quantity Stepper (- / input / +) */}
+            <div className="flex-1 sm:w-32 sm:flex-initial h-9 rounded-full border border-white/[0.08] bg-[#141916] px-1 flex items-center justify-between gap-0.5 focus-within:border-[#C8F560]/40 transition-colors">
+              <button
+                type="button"
+                onClick={() => handleStepQuantity(-1)}
+                aria-label={`Зменшити кількість на ${quantityStep}`}
+                title={`-${quantityStep}`}
+                className="h-7 w-7 rounded-full flex items-center justify-center text-[#8D9B93] hover:text-[#F3F6F4] hover:bg-white/[0.06] active:scale-95 transition-all shrink-0"
+              >
+                <Minus className="h-3.5 w-3.5" />
+              </button>
+
+              <input
                 type="number"
                 min="0.01"
                 step="any"
                 value={newQuantity}
                 onChange={(e) => setNewQuantity(e.target.value)}
                 aria-label="Кількість"
-                className="font-mono text-center"
+                className="w-full min-w-0 bg-transparent text-center font-mono text-xs font-medium text-[#F3F6F4] focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
               />
+
+              <button
+                type="button"
+                onClick={() => handleStepQuantity(1)}
+                aria-label={`Збільшити кількість на ${quantityStep}`}
+                title={`+${quantityStep}`}
+                className="h-7 w-7 rounded-full flex items-center justify-center text-[#C8F560] hover:bg-white/[0.06] active:scale-95 transition-all shrink-0"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
             </div>
 
-            <div className="w-24">
-              <Select
-                pill
-                value={newUnit}
-                onChange={(e) => setNewUnit(e.target.value as ShoppingMeasurementUnit)}
+            {/* Custom Unit Popover Dropdown (matching Inventory style) */}
+            <div ref={unitDropdownRef} className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsUnitDropdownOpen((prev) => !prev)}
                 aria-label="Одиниця виміру"
+                aria-expanded={isUnitDropdownOpen}
+                className={cn(
+                  'h-9 min-w-[68px] rounded-full border px-3 text-xs font-medium flex items-center justify-between gap-1.5 transition-colors',
+                  isUnitDropdownOpen
+                    ? 'bg-[#C8F560]/15 border-[#C8F560]/45 text-[#C8F560]'
+                    : 'bg-[#141916] border-white/[0.08] text-[#F3F6F4] hover:border-white/[0.14]'
+                )}
               >
-                <option value="pcs">шт</option>
-                <option value="g">г</option>
-                <option value="kg">кг</option>
-                <option value="ml">мл</option>
-                <option value="l">л</option>
-              </Select>
+                <span>{formatUnit(newUnit)}</span>
+                <ChevronDown
+                  className={cn(
+                    'h-3.5 w-3.5 text-[#7E8B84] transition-transform',
+                    isUnitDropdownOpen && 'rotate-180 text-[#C8F560]'
+                  )}
+                />
+              </button>
+
+              {isUnitDropdownOpen && (
+                <div className="absolute right-0 top-11 z-40 w-44 rounded-2xl border border-white/[0.10] bg-[#181E1B]/95 backdrop-blur-xl p-1.5 shadow-[0_20px_50px_rgba(0,0,0,0.85)]">
+                  {SHOPPING_UNIT_OPTIONS.map((opt) => {
+                    const isActive = newUnit === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => handleSelectUnit(opt.value)}
+                        className={cn(
+                          'w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-xs transition-colors',
+                          isActive
+                            ? 'bg-[#C8F560]/15 text-[#C8F560] font-medium'
+                            : 'text-[#DDE4E0] hover:bg-white/[0.05]'
+                        )}
+                      >
+                        <span className="truncate">{opt.fullLabel}</span>
+                        {isActive && <Check className="h-3.5 w-3.5 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
+
+            <button
+              type="submit"
+              aria-label="Додати товар"
+              title="Додати"
+              className="sm:hidden h-9 w-9 rounded-full bg-[#C8F560] text-[#0A0D0B] flex items-center justify-center shrink-0 active:scale-95 transition-transform"
+            >
+              <Plus className="h-4 w-4 stroke-[2.5]" />
+            </button>
 
             <Button
               variant="primary"
-              size="md"
+              size="sm"
               type="submit"
               icon={<Plus className="h-4 w-4 stroke-[2.5]" />}
-              className="flex-1 sm:flex-initial shrink-0"
+              className="hidden sm:inline-flex h-9 shrink-0"
             >
               Додати
             </Button>
@@ -553,12 +650,13 @@ export function ShoppingListView({ householdId, onShowToast }: ShoppingListViewP
         </div>
       </form>
 
-      {/* Filter Pills */}
-      <div className="flex flex-wrap items-center gap-2">
+      {/* Compact Filter Pills + Optional Clear Purchased */}
+      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
         <FilterChip
           active={filterMode === 'all'}
           count={items.length}
           onClick={() => setFilterMode('all')}
+          className="px-2.5 py-1 text-[11px] sm:px-3 sm:py-1.5 sm:text-xs"
         >
           Всі
         </FilterChip>
@@ -566,6 +664,7 @@ export function ShoppingListView({ householdId, onShowToast }: ShoppingListViewP
           active={filterMode === 'pending'}
           count={pendingCount}
           onClick={() => setFilterMode('pending')}
+          className="px-2.5 py-1 text-[11px] sm:px-3 sm:py-1.5 sm:text-xs"
         >
           До покупки
         </FilterChip>
@@ -573,9 +672,23 @@ export function ShoppingListView({ householdId, onShowToast }: ShoppingListViewP
           active={filterMode === 'purchased'}
           count={purchasedCount}
           onClick={() => setFilterMode('purchased')}
+          className="px-2.5 py-1 text-[11px] sm:px-3 sm:py-1.5 sm:text-xs"
         >
           Куплені
         </FilterChip>
+
+        {purchasedCount > 0 && (
+          <button
+            type="button"
+            onClick={handleClearPurchased}
+            aria-label="Очистити куплені"
+            title="Очистити куплені"
+            className="ml-auto inline-flex items-center gap-1 rounded-full border border-white/[0.08] bg-[#141916] px-2.5 py-1 text-[11px] font-medium text-[#8D9B93] hover:text-[#F3A2A2] hover:border-[#E85D5D]/30 transition-colors"
+          >
+            <Trash2 className="h-3 w-3 text-[#E85D5D]" />
+            <span className="hidden sm:inline">Очистити куплені</span>
+          </button>
+        )}
       </div>
 
       {/* Shopping List Rows / Initial Skeleton */}
