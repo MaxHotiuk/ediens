@@ -36,6 +36,81 @@ public static partial class ProductEndpoints
         var group = endpoints.MapGroup("/api/v1/products")
             .WithTags("Products");
 
+        group.MapGet("", async (
+            string? query,
+            string? sort,
+            int? limit,
+            int? offset,
+            EdiensDbContext db,
+            CancellationToken ct) =>
+        {
+            var cleanQuery = (query ?? string.Empty).Trim().ToLower();
+            var takeLimit = Math.Clamp(limit ?? 200, 1, 500);
+            var skipOffset = Math.Max(0, offset ?? 0);
+
+            var productsQuery = db.Products.AsNoTracking().AsQueryable();
+
+            if (!string.IsNullOrWhiteSpace(cleanQuery))
+            {
+                productsQuery = productsQuery.Where(p =>
+                    p.Name.ToLower().Contains(cleanQuery) ||
+                    (p.Brand != null && p.Brand.ToLower().Contains(cleanQuery)) ||
+                    (p.Barcode != null && p.Barcode.ToLower().Contains(cleanQuery)));
+            }
+
+            var totalCount = await productsQuery.CountAsync(ct);
+
+            var orderedQuery = (sort ?? "name").Trim().ToLowerInvariant() switch
+            {
+                "newest" => productsQuery.OrderByDescending(p => p.UpdatedAt).ThenBy(p => p.Name),
+                "calories_desc" => productsQuery.OrderByDescending(p => p.CaloriesPer100g).ThenBy(p => p.Name),
+                "calories_asc" => productsQuery.OrderBy(p => p.CaloriesPer100g).ThenBy(p => p.Name),
+                "protein_desc" => productsQuery.OrderByDescending(p => p.ProteinPer100g).ThenBy(p => p.Name),
+                _ => productsQuery.OrderBy(p => p.Name),
+            };
+
+            var items = await orderedQuery
+                .Skip(skipOffset)
+                .Take(takeLimit)
+                .Select(p => new ProductDto(
+                    p.Id,
+                    p.Name,
+                    p.CaloriesPer100g,
+                    p.ProteinPer100g,
+                    p.FatPer100g,
+                    p.CarbsPer100g,
+                    p.Barcode,
+                    p.Brand,
+                    p.UpdatedAt
+                ))
+                .ToListAsync(ct);
+
+            return Results.Ok(new ProductListResponse(totalCount, items));
+        })
+        .WithName("ListProducts")
+        .WithSummary("Отримати перелік усіх продуктів каталогу з пошуком та сортуванням");
+
+        group.MapGet("/{id:guid}", async (
+            Guid id,
+            HttpContext context,
+            EdiensDbContext db,
+            CancellationToken ct) =>
+        {
+            var product = await db.Products.AsNoTracking().FirstOrDefaultAsync(p => p.Id == id, ct);
+            if (product == null)
+            {
+                return EdiensResults.NotFound(
+                    context.Request.Path,
+                    $"Product '{id}' was not found.",
+                    resourceType: "Product",
+                    resourceId: id.ToString());
+            }
+
+            return Results.Ok(ToProductDto(product));
+        })
+        .WithName("GetProductById")
+        .WithSummary("Отримати продукт за ідентифікатором");
+
         group.MapGet("/search", async (
             string? query,
             int? limit,
@@ -280,6 +355,99 @@ public static partial class ProductEndpoints
         .WithName("CreateProduct")
         .WithSummary("Створити новий продукт у каталозі");
 
+        group.MapPut("/{id:guid}", async (
+            Guid id,
+            UpdateProductRequest request,
+            HttpContext context,
+            EdiensDbContext db,
+            CancellationToken ct) =>
+        {
+            var product = await db.Products.FirstOrDefaultAsync(p => p.Id == id, ct);
+            if (product == null)
+            {
+                return EdiensResults.NotFound(
+                    context.Request.Path,
+                    $"Product '{id}' was not found.",
+                    resourceType: "Product",
+                    resourceId: id.ToString());
+            }
+
+            var errors = ValidateProductFields(
+                request.Name,
+                request.Barcode,
+                request.Brand,
+                request.CaloriesPer100g,
+                request.ProteinPer100g,
+                request.FatPer100g,
+                request.CarbsPer100g,
+                out var cleanName,
+                out var cleanBarcode,
+                out var cleanBrand);
+
+            if (errors.Count > 0)
+            {
+                return EdiensResults.ValidationProblem(context.Request.Path, errors: errors);
+            }
+
+            var existingByName = await db.Products
+                .AsNoTracking()
+                .FirstOrDefaultAsync(p => p.Id != id && p.Name.ToLower() == cleanName.ToLower(), ct);
+
+            if (existingByName != null)
+            {
+                return CreateDuplicateProductConflict(
+                    context.Request.Path,
+                    $"A product named '{existingByName.Name}' already exists.",
+                    existingByName);
+            }
+
+            if (cleanBarcode != null)
+            {
+                var existingByBarcode = await db.Products
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(p => p.Id != id && p.Barcode == cleanBarcode, ct);
+
+                if (existingByBarcode != null)
+                {
+                    return CreateDuplicateProductConflict(
+                        context.Request.Path,
+                        $"A product with barcode '{existingByBarcode.Barcode}' already exists.",
+                        existingByBarcode);
+                }
+            }
+
+            var previousBarcode = product.Barcode;
+
+            product.Name = cleanName;
+            product.Barcode = cleanBarcode;
+            product.Brand = cleanBrand;
+            product.CaloriesPer100g = request.CaloriesPer100g;
+            product.ProteinPer100g = request.ProteinPer100g;
+            product.FatPer100g = request.FatPer100g;
+            product.CarbsPer100g = request.CarbsPer100g;
+            product.UpdatedAt = DateTime.UtcNow;
+
+            await db.SaveChangesAsync(ct);
+
+            // Invalidate cached barcode responses if barcode existed or changed
+            var cache = context.RequestServices.GetService<IDistributedCache>();
+            if (cache != null)
+            {
+                if (!string.IsNullOrWhiteSpace(previousBarcode))
+                {
+                    await cache.RemoveAsync($"product:barcode:{previousBarcode}", ct);
+                }
+                if (!string.IsNullOrWhiteSpace(cleanBarcode) && cleanBarcode != previousBarcode)
+                {
+                    await cache.RemoveAsync($"product:barcode:{cleanBarcode}", ct);
+                }
+            }
+
+            return Results.Ok(ToProductDto(product));
+        })
+        .WithName("UpdateProduct")
+        .WithSummary("Оновити назву, бренд, штрих-код та КБЖВ існуючого продукту");
+
         return endpoints;
     }
 
@@ -287,12 +455,35 @@ public static partial class ProductEndpoints
         CreateProductRequest request,
         out string cleanName,
         out string? cleanBarcode,
+        out string? cleanBrand) =>
+        ValidateProductFields(
+            request.Name,
+            request.Barcode,
+            request.Brand,
+            request.CaloriesPer100g,
+            request.ProteinPer100g,
+            request.FatPer100g,
+            request.CarbsPer100g,
+            out cleanName,
+            out cleanBarcode,
+            out cleanBrand);
+
+    private static Dictionary<string, string[]> ValidateProductFields(
+        string? name,
+        string? barcode,
+        string? brand,
+        decimal caloriesPer100g,
+        decimal proteinPer100g,
+        decimal fatPer100g,
+        decimal carbsPer100g,
+        out string cleanName,
+        out string? cleanBarcode,
         out string? cleanBrand)
     {
         var errors = new Dictionary<string, string[]>();
-        cleanName = (request.Name ?? string.Empty).Trim();
-        cleanBarcode = string.IsNullOrWhiteSpace(request.Barcode) ? null : request.Barcode.Trim();
-        cleanBrand = string.IsNullOrWhiteSpace(request.Brand) ? null : request.Brand.Trim();
+        cleanName = (name ?? string.Empty).Trim();
+        cleanBarcode = string.IsNullOrWhiteSpace(barcode) ? null : barcode.Trim();
+        cleanBrand = string.IsNullOrWhiteSpace(brand) ? null : brand.Trim();
 
         if (string.IsNullOrWhiteSpace(cleanName))
         {
@@ -313,19 +504,19 @@ public static partial class ProductEndpoints
             errors["barcode"] = new[] { "Barcode must contain between 8 and 13 digits (EAN-8 or EAN-13 standard)." };
         }
 
-        if (request.CaloriesPer100g < 0 || request.CaloriesPer100g > MaxCaloriesPer100g)
+        if (caloriesPer100g < 0 || caloriesPer100g > MaxCaloriesPer100g)
         {
             errors["caloriesPer100g"] = new[] { $"CaloriesPer100g must be between 0 and {MaxCaloriesPer100g}." };
         }
-        if (request.ProteinPer100g < 0 || request.ProteinPer100g > MaxMacroGramsPer100g)
+        if (proteinPer100g < 0 || proteinPer100g > MaxMacroGramsPer100g)
         {
             errors["proteinPer100g"] = new[] { $"ProteinPer100g must be between 0 and {MaxMacroGramsPer100g}." };
         }
-        if (request.FatPer100g < 0 || request.FatPer100g > MaxMacroGramsPer100g)
+        if (fatPer100g < 0 || fatPer100g > MaxMacroGramsPer100g)
         {
             errors["fatPer100g"] = new[] { $"FatPer100g must be between 0 and {MaxMacroGramsPer100g}." };
         }
-        if (request.CarbsPer100g < 0 || request.CarbsPer100g > MaxMacroGramsPer100g)
+        if (carbsPer100g < 0 || carbsPer100g > MaxMacroGramsPer100g)
         {
             errors["carbsPer100g"] = new[] { $"CarbsPer100g must be between 0 and {MaxMacroGramsPer100g}." };
         }
@@ -356,7 +547,8 @@ public static partial class ProductEndpoints
             product.FatPer100g,
             product.CarbsPer100g,
             product.Barcode,
-            product.Brand);
+            product.Brand,
+            product.UpdatedAt);
 
     private static ProductBarcodeDetailsResponse CreateUkrainianStubResponse(string cleanCode) =>
         new(

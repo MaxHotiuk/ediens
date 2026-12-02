@@ -56,6 +56,14 @@ public static class InventoryEndpoints
             }
 
             var cleanName = request.ProductName.Trim();
+            var cleanBarcode = string.IsNullOrWhiteSpace(request.Barcode) ? null : request.Barcode.Trim();
+            var cleanBrand = string.IsNullOrWhiteSpace(request.Brand) ? null : request.Brand.Trim();
+            var hasCustomMacros =
+                request.CaloriesPer100g.HasValue ||
+                request.ProteinPer100g.HasValue ||
+                request.FatPer100g.HasValue ||
+                request.CarbsPer100g.HasValue;
+
             Product? product;
             if (request.ProductId.HasValue)
             {
@@ -68,6 +76,16 @@ public static class InventoryEndpoints
                         resourceType: "Product",
                         resourceId: request.ProductId.Value.ToString());
                 }
+
+                if (hasCustomMacros)
+                {
+                    if (request.CaloriesPer100g.HasValue) product.CaloriesPer100g = request.CaloriesPer100g.Value;
+                    if (request.ProteinPer100g.HasValue) product.ProteinPer100g = request.ProteinPer100g.Value;
+                    if (request.FatPer100g.HasValue) product.FatPer100g = request.FatPer100g.Value;
+                    if (request.CarbsPer100g.HasValue) product.CarbsPer100g = request.CarbsPer100g.Value;
+                    if (cleanBrand != null) product.Brand = cleanBrand;
+                    product.UpdatedAt = DateTime.UtcNow;
+                }
             }
             else
             {
@@ -76,18 +94,40 @@ public static class InventoryEndpoints
 
                 if (product == null)
                 {
+                    if (cleanBarcode != null)
+                    {
+                        var existingBarcode = await db.Products
+                            .AsNoTracking()
+                            .AnyAsync(p => p.Barcode == cleanBarcode, ct);
+                        if (existingBarcode)
+                        {
+                            cleanBarcode = null;
+                        }
+                    }
+
                     product = new Product
                     {
                         Id = Guid.NewGuid(),
                         Name = cleanName,
-                        CaloriesPer100g = 100m,
-                        ProteinPer100g = 5m,
-                        FatPer100g = 3m,
-                        CarbsPer100g = 15m,
+                        Barcode = cleanBarcode,
+                        Brand = cleanBrand,
+                        CaloriesPer100g = hasCustomMacros ? (request.CaloriesPer100g ?? 0m) : 100m,
+                        ProteinPer100g = hasCustomMacros ? (request.ProteinPer100g ?? 0m) : 5m,
+                        FatPer100g = hasCustomMacros ? (request.FatPer100g ?? 0m) : 3m,
+                        CarbsPer100g = hasCustomMacros ? (request.CarbsPer100g ?? 0m) : 15m,
                         CreatedAt = DateTime.UtcNow,
                         UpdatedAt = DateTime.UtcNow
                     };
                     db.Products.Add(product);
+                }
+                else if (hasCustomMacros)
+                {
+                    if (request.CaloriesPer100g.HasValue) product.CaloriesPer100g = request.CaloriesPer100g.Value;
+                    if (request.ProteinPer100g.HasValue) product.ProteinPer100g = request.ProteinPer100g.Value;
+                    if (request.FatPer100g.HasValue) product.FatPer100g = request.FatPer100g.Value;
+                    if (request.CarbsPer100g.HasValue) product.CarbsPer100g = request.CarbsPer100g.Value;
+                    if (cleanBrand != null) product.Brand = cleanBrand;
+                    product.UpdatedAt = DateTime.UtcNow;
                 }
             }
 
@@ -553,6 +593,23 @@ public static class InventoryEndpoints
         if (!UnitHelper.TryNormalizeInventoryUnit(request.Unit, out normalizedUnit))
         {
             errors["unit"] = new[] { $"Unit '{request.Unit}' is invalid. Permitted: 'g', 'ml', 'pcs'." };
+        }
+
+        if (request.CaloriesPer100g.HasValue && (request.CaloriesPer100g.Value < 0 || request.CaloriesPer100g.Value > 1000m))
+        {
+            errors["caloriesPer100g"] = new[] { "CaloriesPer100g must be between 0 and 1000." };
+        }
+        if (request.ProteinPer100g.HasValue && (request.ProteinPer100g.Value < 0 || request.ProteinPer100g.Value > 100m))
+        {
+            errors["proteinPer100g"] = new[] { "ProteinPer100g must be between 0 and 100." };
+        }
+        if (request.FatPer100g.HasValue && (request.FatPer100g.Value < 0 || request.FatPer100g.Value > 100m))
+        {
+            errors["fatPer100g"] = new[] { "FatPer100g must be between 0 and 100." };
+        }
+        if (request.CarbsPer100g.HasValue && (request.CarbsPer100g.Value < 0 || request.CarbsPer100g.Value > 100m))
+        {
+            errors["carbsPer100g"] = new[] { "CarbsPer100g must be between 0 and 100." };
         }
 
         return errors;

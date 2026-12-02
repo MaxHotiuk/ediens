@@ -19,7 +19,7 @@ import { QuickActionSheet, QuickActionType } from './QuickActionSheet';
 import { formatMacroNumber, formatRemainingText } from '../../features/macros/macroUtils';
 import { cn } from '../../lib/utils';
 
-export type AppTab = 'home' | 'inventory' | 'macros' | 'shopping';
+export type AppTab = 'home' | 'inventory' | 'macros' | 'shopping' | 'products';
 
 export interface AppShellProps {
   activeTab: AppTab;
@@ -281,23 +281,41 @@ export function AppShell({
         className="hidden lg:flex lg:flex-col lg:fixed lg:inset-y-4 lg:left-4 lg:w-64 z-30 rounded-card obsidian-glass p-3.5 justify-between gap-4 overflow-y-auto overscroll-contain"
       >
         <div className="space-y-5">
-          {/* Brand Header */}
+          {/* Brand Header -> Products Catalog */}
           <button
             type="button"
-            onClick={() => onSelectTab('home')}
-            className="w-full flex items-center gap-3 px-2 py-1.5 rounded-2xl hover:bg-white/[0.03] transition-colors text-left focus:outline-none"
+            onClick={() => onSelectTab('products')}
+            aria-label="Каталог продуктів"
+            aria-current={activeTab === 'products' ? 'page' : undefined}
+            title="Каталог продуктів"
+            className={cn(
+              'w-full flex items-center gap-3 px-2 py-1.5 rounded-2xl border transition-all text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-[#52D6A8]/50',
+              activeTab === 'products'
+                ? 'bg-obsidian-elevated border-botanical-lime/30 shadow-sm'
+                : 'border-transparent hover:bg-white/[0.03]'
+            )}
           >
-            <div className="h-9 w-9 rounded-2xl bg-obsidian-elevated border border-white/[0.08] flex items-center justify-center font-bold font-mono text-base text-botanical-lime shadow-sm shrink-0">
+            <div
+              className={cn(
+                'h-9 w-9 rounded-2xl border flex items-center justify-center font-bold font-mono text-base text-botanical-lime shadow-sm shrink-0 transition-colors',
+                activeTab === 'products'
+                  ? 'bg-botanical-lime/15 border-botanical-lime/45'
+                  : 'bg-obsidian-elevated border-white/[0.08]'
+              )}
+            >
               ē
             </div>
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="font-bold text-base tracking-tight text-botanical-mist leading-none">
                 ēdiens
               </div>
-              <div className="text-[10px] font-semibold uppercase tracking-widest text-botanical-sage mt-1">
-                КУХОННИЙ ХАБ
+              <div className="text-[10px] font-semibold uppercase tracking-widest text-botanical-sage mt-1 truncate">
+                {activeTab === 'products' ? 'КАТАЛОГ ПРОДУКТІВ' : 'КУХОННИЙ ХАБ'}
               </div>
             </div>
+            {activeTab === 'products' && (
+              <span className="h-1.5 w-1.5 rounded-full bg-botanical-lime shrink-0 mr-1" />
+            )}
           </button>
 
           {/* Primary Lime-Mint Quick Action Button */}
@@ -461,9 +479,16 @@ export function AppShell({
               <div className="flex items-center gap-2 min-w-0">
                 <button
                   type="button"
-                  onClick={() => onSelectTab('home')}
-                  aria-label="На головну"
-                  className="h-8 w-8 rounded-full bg-obsidian-elevated border border-white/[0.08] flex items-center justify-center font-bold font-mono text-sm text-botanical-lime shrink-0"
+                  onClick={() => onSelectTab('products')}
+                  aria-label="Каталог продуктів"
+                  aria-current={activeTab === 'products' ? 'page' : undefined}
+                  title="Каталог продуктів"
+                  className={cn(
+                    'h-8 w-8 rounded-full border flex items-center justify-center font-bold font-mono text-sm text-botanical-lime shrink-0 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#52D6A8]/50',
+                    activeTab === 'products'
+                      ? 'bg-botanical-lime/15 border-botanical-lime/55 ring-2 ring-botanical-lime/20'
+                      : 'bg-obsidian-elevated border-white/[0.08] hover:border-botanical-lime/35'
+                  )}
                 >
                   ē
                 </button>
