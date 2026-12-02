@@ -174,7 +174,8 @@ public record PlannedRecipeDto(
     [property: JsonPropertyName("ingredients")] List<RecipeIngredientDto> Ingredients,
     [property: JsonPropertyName("createdAt")] DateTime CreatedAt,
     [property: JsonPropertyName("updatedAt")] DateTime UpdatedAt,
-    [property: JsonPropertyName("chosenIngredients")] List<ChosenIngredientSelection>? ChosenIngredients = null
+    [property: JsonPropertyName("chosenIngredients")] List<ChosenIngredientSelection>? ChosenIngredients = null,
+    [property: JsonPropertyName("optionalOrChosenIngredients")] List<string>? OptionalOrChosenIngredients = null
 );
 
 public record ConsumePlannedRecipeRequest(

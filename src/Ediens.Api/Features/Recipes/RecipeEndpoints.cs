@@ -1671,6 +1671,13 @@ public static class RecipeEndpoints
 
         var (ingredients, _) = SortIngredientsMissingFirst(ingredientPairs);
 
+        var optionalOrChosen = resolved
+            .Where(r => r.Ingredient.IsOptional || !string.IsNullOrWhiteSpace(r.Ingredient.OptionGroupKey))
+            .Select(r => r.ProductName)
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
         return new PlannedRecipeDto(
             Id: planned.Id,
             HouseholdId: planned.HouseholdId,
@@ -1687,7 +1694,8 @@ public static class RecipeEndpoints
             Ingredients: ingredients,
             CreatedAt: planned.CreatedAt,
             UpdatedAt: planned.UpdatedAt,
-            ChosenIngredients: DeserializeChosenIngredients(planned.ChosenIngredientsJson));
+            ChosenIngredients: DeserializeChosenIngredients(planned.ChosenIngredientsJson),
+            OptionalOrChosenIngredients: optionalOrChosen);
     }
 
     internal sealed record ResolvedPlannedIngredient(
@@ -1918,32 +1926,15 @@ public static class RecipeEndpoints
 
     private static bool AreChosenIngredientsEqual(string? existingJson, List<ChosenIngredientSelection>? incoming)
     {
-        var existing = DeserializeChosenIngredients(existingJson);
-        if (existing == null && incoming == null)
-        {
-            return true;
-        }
+        var existingSig = PreparedDishes.PreparedDishEndpoints.BuildCanonicalIngredientSignature(
+            (DeserializeChosenIngredients(existingJson) ?? [])
+                .Select(s => (s.ProductId, s.Quantity, s.IsOptional, s.OptionGroupKey)));
 
-        if (existing == null || incoming == null || existing.Count != incoming.Count)
-        {
-            return false;
-        }
+        var incomingSig = PreparedDishes.PreparedDishEndpoints.BuildCanonicalIngredientSignature(
+            (incoming ?? [])
+                .Select(s => (s.ProductId, s.Quantity, s.IsOptional, s.OptionGroupKey)));
 
-        static List<(Guid RecipeIngredientId, Guid ProductId, decimal Quantity, string Unit, string? OptionGroupKey, bool IsOptional)> Normalize(
-            List<ChosenIngredientSelection> list) =>
-            list.Select(s => (
-                    s.RecipeIngredientId,
-                    s.ProductId,
-                    s.Quantity,
-                    Unit: (s.Unit ?? string.Empty).Trim().ToLowerInvariant(),
-                    OptionGroupKey: string.IsNullOrWhiteSpace(s.OptionGroupKey) ? null : s.OptionGroupKey.Trim().ToLowerInvariant(),
-                    s.IsOptional))
-                .OrderBy(x => x.RecipeIngredientId)
-                .ThenBy(x => x.ProductId)
-                .ThenBy(x => x.Unit)
-                .ToList();
-
-        return Normalize(existing).SequenceEqual(Normalize(incoming));
+        return existingSig == incomingSig;
     }
 
     internal sealed class InventoryReservationTracker

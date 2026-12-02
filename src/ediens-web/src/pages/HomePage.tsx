@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { RecipeWithMeta } from '../api/recipesAndPlanning';
+import { PreparedDishDto } from '../types/api';
 import { useAuth } from '../features/auth';
 import { PlannedMealsStrip } from '../features/home/PlannedMealsStrip';
 import { ConfirmActionModal } from '../features/home/ConfirmActionModal';
 import { RecipeCatalogSection } from '../features/home/RecipeCatalogSection';
-import { ExpiringSpotlightCard } from '../features/home/ExpiringSpotlightCard';
 import { useHomeDashboard } from '../features/home/useHomeDashboard';
 import { PreparedDishesList } from '../features/consumption/PreparedDishesList';
 import { EatModal } from '../features/consumption/EatModal';
@@ -24,19 +24,54 @@ export interface HomePageProps {
   onNavigateToInventory?: () => void;
   onNavigateToMacros?: () => void;
   onOpenRecipe?: (recipeId: string, recipe?: RecipeWithMeta | null, isPlanned?: boolean) => void;
+  onOpenPreparedDish?: (dish: PreparedDishDto) => void;
   householdMembersCount?: number;
+}
+
+type HomeSectionKey = 'prepared' | 'planned' | 'recipes';
+
+const COLLAPSE_STORAGE_KEY = 'ediens:home:collapsed-sections';
+
+function loadCollapsedSections(): Record<HomeSectionKey, boolean> {
+  try {
+    const raw = window.localStorage.getItem(COLLAPSE_STORAGE_KEY);
+    if (!raw) return { prepared: false, planned: false, recipes: false };
+    const parsed = JSON.parse(raw) as Partial<Record<HomeSectionKey, boolean>>;
+    return {
+      prepared: Boolean(parsed.prepared),
+      planned: Boolean(parsed.planned),
+      recipes: Boolean(parsed.recipes),
+    };
+  } catch {
+    return { prepared: false, planned: false, recipes: false };
+  }
 }
 
 export function HomePage({
   householdId,
   onShowToast,
   onNavigateToShoppingList,
-  onNavigateToInventory,
   onOpenRecipe,
+  onOpenPreparedDish,
 }: HomePageProps) {
   const { user } = useAuth();
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
   const [editingRecipe, setEditingRecipe] = useState<RecipeWithMeta | null>(null);
+  const [collapsedSections, setCollapsedSections] = useState<Record<HomeSectionKey, boolean>>(
+    () => loadCollapsedSections()
+  );
+
+  const toggleSection = (key: HomeSectionKey) => {
+    setCollapsedSections((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        window.localStorage.setItem(COLLAPSE_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  };
 
   const dashboard = useHomeDashboard(householdId, onShowToast);
 
@@ -59,18 +94,13 @@ export function HomePage({
 
   return (
     <div className="space-y-6 sm:space-y-7 animate-fade-in">
-      {/* Full-width Expiring Spotlight */}
-      <ExpiringSpotlightCard
-        expiringItems={dashboard.expiringSoonItems}
-        topExpiringRecipe={dashboard.topExpiringRecipe}
-        onOpenInventory={onNavigateToInventory}
-        onOpenRecipe={onOpenRecipe}
-      />
-
       {/* Prepared Dishes ("Готові страви") + Quick "Зʼїсти продукт" */}
       <PreparedDishesList
         dishes={dashboard.preparedDishes}
         discardingDishId={dashboard.discardingDishId}
+        isCollapsed={collapsedSections.prepared}
+        onToggleCollapse={() => toggleSection('prepared')}
+        onOpenDish={onOpenPreparedDish}
         onEatDish={dashboard.openEatPreparedDish}
         onDiscardDish={dashboard.handleDiscardPreparedDish}
         onOpenDirectProductPicker={() => dashboard.setIsProductPickerOpen(true)}
@@ -81,9 +111,13 @@ export function HomePage({
         plannedRecipes={dashboard.plannedRecipes}
         updatingPlannedId={dashboard.updatingPlannedId}
         consumingPlannedId={dashboard.consumingPlannedId}
+        preparingPlannedId={dashboard.preparingPlannedId}
+        isCollapsed={collapsedSections.planned}
+        onToggleCollapse={() => toggleSection('planned')}
         onOpenRecipe={onOpenRecipe}
         onUpdateServings={dashboard.handleUpdateServings}
         onCookClick={dashboard.openEatPlanned}
+        onPrepareClick={dashboard.handlePreparePlannedClick}
         onRequestRemove={(item) => dashboard.setRemoveConfirmItem(item)}
         onRequestClearAll={() => dashboard.setIsClearConfirmOpen(true)}
       />
@@ -93,6 +127,8 @@ export function HomePage({
         recipes={dashboard.enrichedAndSortedRecipes}
         plannedRecipeIds={dashboard.plannedRecipeIds}
         isLoading={dashboard.isLoading}
+        isCollapsed={collapsedSections.recipes}
+        onToggleCollapse={() => toggleSection('recipes')}
         searchQuery={dashboard.recipeSearch}
         onSearchChange={dashboard.setRecipeSearch}
         activeFilter={dashboard.recipeFilter}
@@ -180,6 +216,21 @@ export function HomePage({
           blocks={dashboard.planSelectionBlocks}
           isSubmitting={dashboard.isAddingToPlan}
           onConfirm={dashboard.handleConfirmPlanSelection}
+        />
+      )}
+
+      {dashboard.prepareSelectionTarget && (
+        <IngredientSelectionModal
+          isOpen={Boolean(dashboard.prepareSelectionTarget)}
+          onClose={() => dashboard.setPrepareSelectionTarget(null)}
+          recipeId={dashboard.prepareSelectionTarget.recipe.id}
+          recipeTitle={dashboard.prepareSelectionTarget.recipe.title}
+          servings={dashboard.prepareSelectionTarget.plannedItem.servings}
+          mode="prepare"
+          blocks={dashboard.prepareSelectionBlocks}
+          initialSelection={dashboard.prepareInitialSelection}
+          isSubmitting={dashboard.isPreparingPlanned}
+          onConfirm={dashboard.handleConfirmPrepareSelection}
         />
       )}
 
