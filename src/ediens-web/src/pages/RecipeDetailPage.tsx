@@ -535,7 +535,7 @@ export function RecipeDetailPage({
   const isAllAvailable = missingCount === 0;
 
   return (
-    <div className="mx-auto max-w-4xl pb-[calc(7.5rem+env(safe-area-inset-bottom))] sm:pb-24 space-y-6 animate-fade-in">
+    <div className="mx-auto max-w-4xl pb-[calc(10rem+env(safe-area-inset-bottom))] sm:pb-24 space-y-6 animate-fade-in">
       {/* Compact Top Navigation & Action Bar */}
       <RecipeHero
         title={recipe.title}
@@ -667,6 +667,9 @@ export function RecipeDetailPage({
           />
         </div>
       </div>
+
+      {/* Explicit bottom spacer so the fixed action bar never overlaps instructions */}
+      <div className="h-40 sm:h-24 shrink-0" aria-hidden="true" />
 
       {/* Fixed Bottom Action Bar: Primary "Зʼїсти" + Secondary "Приготувати заготовку" */}
       <div className="fixed inset-x-0 bottom-0 z-30 lg:pl-72 px-4 sm:px-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 bg-gradient-to-t from-[#0A0D0B] via-[#0A0D0B]/95 to-transparent pointer-events-none">
