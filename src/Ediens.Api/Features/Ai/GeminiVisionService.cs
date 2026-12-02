@@ -404,7 +404,7 @@ public sealed class GeminiVisionService : IGeminiVisionService, IDisposable
                 ResponseJsonSchema = responseJsonSchema,
                 ThinkingConfig = new ThinkingConfig
                 {
-                    ThinkingLevel = ThinkingLevel.Minimal,
+                    ThinkingLevel = ThinkingLevel.Low,
                     IncludeThoughts = false
                 }
             };
@@ -415,11 +415,25 @@ public sealed class GeminiVisionService : IGeminiVisionService, IDisposable
                 var model = candidateModels[i];
                 try
                 {
-                    var response = await client.Models.GenerateContentAsync(
-                        model: model,
-                        contents: content,
-                        config: config,
-                        cancellationToken: timeoutCts.Token);
+                    GenerateContentResponse response;
+                    try
+                    {
+                        response = await client.Models.GenerateContentAsync(
+                            model: model,
+                            contents: content,
+                            config: config,
+                            cancellationToken: timeoutCts.Token);
+                    }
+                    catch (ClientError ex) when (ex.Message.Contains("Thinking", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _logger.LogWarning(ex, "Model {Model} rejected ThinkingConfig; retrying without ThinkingConfig.", model);
+                        config.ThinkingConfig = null;
+                        response = await client.Models.GenerateContentAsync(
+                            model: model,
+                            contents: content,
+                            config: config,
+                            cancellationToken: timeoutCts.Token);
+                    }
 
                     var text = response?.Candidates?
                         .FirstOrDefault()?.Content?.Parts?
