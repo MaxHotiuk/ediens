@@ -15,11 +15,14 @@
   --hairline: rgba(255, 255, 255, 0.06);
 }
 
+html {
+  background-color: var(--bg-canvas);
+}
+
 body {
   background-color: var(--bg-canvas);
   color: var(--text-mist);
   font-family: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-  overflow-x: hidden;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }

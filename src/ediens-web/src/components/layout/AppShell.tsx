@@ -189,7 +189,7 @@ export function AppShell({
   };
 
   return (
-    <div className="min-h-screen bg-obsidian-canvas text-botanical-mist obsidian-ambient-glow flex flex-col">
+    <div className="min-h-[100dvh] overflow-x-clip bg-obsidian-canvas text-botanical-mist obsidian-ambient-glow flex flex-col">
       {/* Optional Top Alert Banner (e.g. RateLimitBanner) */}
       {topBanner && <div className="sticky top-0 z-50">{topBanner}</div>}
 
@@ -692,7 +692,9 @@ export function AppShell({
         {/* Centered Main Canvas */}
         <main
           className={`flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 pt-4 sm:pt-5 ${
-            hideChrome ? 'pb-6 lg:pb-10' : 'pb-28 lg:pb-10'
+            hideChrome
+              ? 'pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] lg:pb-10'
+              : 'pb-[calc(7rem+env(safe-area-inset-bottom,0px))] lg:pb-10'
           }`}
         >
           {children}
@@ -703,7 +705,7 @@ export function AppShell({
       {!hideChrome && (
         <nav
           aria-label="Нижня навігація"
-          className="lg:hidden fixed bottom-[calc(1rem+env(safe-area-inset-bottom))] left-4 right-4 max-w-md mx-auto rounded-full obsidian-glass px-2 py-1.5 z-40 shadow-[0_14px_40px_rgba(0,0,0,0.7)]"
+          className="lg:hidden fixed bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] left-4 right-4 max-w-md mx-auto rounded-full obsidian-glass px-2 py-1.5 z-40 shadow-[0_14px_40px_rgba(0,0,0,0.7)]"
         >
           <div className="grid grid-cols-5 items-center">
             {NAV_DESTINATIONS.slice(0, 2).map(renderDockButton)}
