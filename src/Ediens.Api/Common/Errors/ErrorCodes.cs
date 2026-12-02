@@ -15,4 +15,9 @@ public static class ErrorCodes
     public const string RateLimitExceeded = "RATE_LIMIT_EXCEEDED";
     public const string InternalServerError = "INTERNAL_SERVER_ERROR";
     public const string ExternalServiceUnavailable = "EXTERNAL_SERVICE_UNAVAILABLE";
+    public const string EmailAlreadyExists = "EMAIL_ALREADY_EXISTS";
+    public const string InvalidCredentials = "INVALID_CREDENTIALS";
+    public const string TokenReuseDetected = "TOKEN_REUSE_DETECTED";
+    public const string ForbiddenAction = "FORBIDDEN_ACTION";
+    public const string CompletedWithDifferentPayload = "COMPLETED_WITH_DIFFERENT_PAYLOAD";
 }

@@ -1,5 +1,5 @@
 import { ShoppingListItem } from '../../types/api';
-import { Button } from '../../components/ui/Button';
+import { cn } from '../../lib/utils';
 import { Trash2, Check, User } from 'lucide-react';
 
 export interface ShoppingItemRowProps {
@@ -8,63 +8,91 @@ export interface ShoppingItemRowProps {
   onDelete: (id: string) => void;
 }
 
+function formatUnit(unit: string): string {
+  switch (unit.trim().toLowerCase()) {
+    case 'g':
+      return 'г';
+    case 'kg':
+      return 'кг';
+    case 'ml':
+      return 'мл';
+    case 'l':
+      return 'л';
+    case 'pcs':
+      return 'шт';
+    default:
+      return unit;
+  }
+}
+
 export function ShoppingItemRow({ item, onToggle, onDelete }: ShoppingItemRowProps) {
+  const addedByName = item.addedByName?.trim();
+
   return (
     <div
-      className={`group flex items-center justify-between p-3 rounded-xl border transition-all ${
+      className={cn(
+        'group flex items-center gap-3.5 rounded-[20px] border px-3.5 py-3 transition-colors',
         item.isPurchased
-          ? 'bg-zinc-950/40 border-zinc-900 opacity-60'
-          : 'bg-zinc-950/80 border-zinc-800 hover:border-zinc-700'
-      }`}
+          ? 'border-white/[0.04] bg-[#121614] opacity-70 hover:opacity-90'
+          : 'border-white/[0.06] bg-[#151A17] hover:border-white/[0.11]'
+      )}
     >
-      <div className="flex items-center gap-3">
-        {/* Custom Checkbox */}
-        <button
-          type="button"
-          onClick={() => onToggle(item.id)}
-          className={`h-5 w-5 rounded-md border flex items-center justify-center transition-all ${
-            item.isPurchased
-              ? 'bg-emerald-500 border-emerald-400 text-zinc-950'
-              : 'bg-zinc-900 border-zinc-700 hover:border-zinc-500 text-transparent'
-          }`}
-          aria-label={item.isPurchased ? 'Позначити як не куплене' : 'Позначити як куплене'}
-        >
-          <Check className="h-3.5 w-3.5 stroke-[3]" />
-        </button>
+      {/* Left: Circular Check Button (Lime-Mint Filled When Purchased) */}
+      <button
+        type="button"
+        onClick={() => onToggle(item.id)}
+        aria-pressed={item.isPurchased}
+        aria-label={item.isPurchased ? 'Позначити як не куплене' : 'Позначити як куплене'}
+        className={cn(
+          'flex h-9 w-9 shrink-0 items-center justify-center rounded-full border transition-all duration-150 active:scale-[0.95] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#52D6A8]/50',
+          item.isPurchased
+            ? 'border-transparent bg-gradient-to-br from-[#C8F560] to-[#52D6A8] text-[#0A0D0B] shadow-sm shadow-[#52D6A8]/20'
+            : 'border-white/[0.16] bg-[#181E1B] text-transparent hover:border-[#C8F560]/60'
+        )}
+      >
+        <Check className="h-4 w-4 stroke-[2.75]" />
+      </button>
 
-        {/* Name & Details */}
-        <div className="space-y-0.5">
-          <span
-            className={`text-sm font-medium transition-colors ${
-              item.isPurchased ? 'line-through text-zinc-500' : 'text-zinc-100'
-            }`}
-          >
-            {item.productName}
-          </span>
-          <div className="flex items-center gap-2 text-[11px] text-zinc-500 font-mono">
-            <span>
-              {item.quantity} {item.unit}
-            </span>
-            <span>•</span>
-            <span className="flex items-center gap-1">
-              <User className="h-2.5 w-2.5" />
-              {item.addedByUserId === 'user-anna-02' ? 'Анна' : 'Олег'}
-            </span>
-          </div>
+      {/* Middle: Crisp Item Title + Quantity/Unit + Optional AddedBy Metadata */}
+      <button
+        type="button"
+        onClick={() => onToggle(item.id)}
+        className="min-w-0 flex-1 text-left focus:outline-none"
+      >
+        <div
+          className={cn(
+            'truncate text-sm font-semibold transition-colors',
+            item.isPurchased ? 'line-through text-[#7E8B84]' : 'text-[#F3F6F4]'
+          )}
+        >
+          {item.productName}
         </div>
-      </div>
+        <div className="mt-0.5 flex items-center gap-1.5 text-xs text-[#8D9B93] tabular-nums-clean truncate">
+          <span>
+            {item.quantity} {formatUnit(item.unit)}
+          </span>
+          {addedByName && (
+            <>
+              <span aria-hidden="true">•</span>
+              <span className="inline-flex items-center gap-1 text-[#7E8B84] truncate">
+                <User className="h-3 w-3 shrink-0" />
+                <span className="truncate">{addedByName}</span>
+              </span>
+            </>
+          )}
+        </div>
+      </button>
 
-      <div className="flex items-center gap-2">
-        <Button
-          variant="ghost"
-          size="sm"
-          className="text-zinc-500 hover:text-rose-400 hover:bg-rose-950/30 p-1.5 h-7 w-7"
-          onClick={() => onDelete(item.id)}
-          title="Видалити зі списку покупок"
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-        </Button>
-      </div>
+      {/* Right: Clean Delete Icon */}
+      <button
+        type="button"
+        onClick={() => onDelete(item.id)}
+        aria-label={`Видалити ${item.productName}`}
+        title="Видалити зі списку покупок"
+        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#7E8B84] transition-colors hover:bg-[#E85D5D]/10 hover:text-[#E85D5D] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E85D5D]/50"
+      >
+        <Trash2 className="h-4 w-4" />
+      </button>
     </div>
   );
 }

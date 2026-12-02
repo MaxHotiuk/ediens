@@ -1,0 +1,22 @@
+{
+  "id": "W3-3B",
+  "wave": 3,
+  "title": "Slop Purge & Logic Fix: Home & Macros",
+  "status": "DONE",
+  "branch": "feat/ediens-overhaul",
+  "dependencies": ["W2-2C"],
+  "owned_files": [
+    "src/ediens-web/src/pages/HomePage.tsx",
+    "src/ediens-web/src/pages/MacroTrackerPage.tsx",
+    "src/ediens-web/src/features/home/**",
+    "src/ediens-web/src/features/macros/**"
+  ],
+  "read_only_files": [
+    ".agents/reports/wave1-fe-be-sync.md",
+    ".agents/reports/wave1-ui-slop-audit.md",
+    "src/ediens-web/src/types/**",
+    "src/ediens-web/src/api/**",
+    "src/ediens-web/src/lib/**",
+    "src/ediens-web/src/components/ui/**"
+  ]
+}

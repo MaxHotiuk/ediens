@@ -1,6 +1,5 @@
-using Ediens.Api.Entities;
+using Ediens.Api.Features.Auth;
 using Ediens.Api.Features.Common;
-using Microsoft.EntityFrameworkCore;
 
 namespace Ediens.Api.Data;
 
@@ -11,9 +10,9 @@ namespace Ediens.Api.Data;
 /// </summary>
 public static class DbInitializer
 {
-    public static async Task SeedAsync(EdiensDbContext db)
+    public static async Task SeedAsync(EdiensDbContext db, IPasswordHashingService? passwordHasher = null)
     {
         // Делегуємо до єдиного джерела демо-даних платформи
-        await DatabaseSeeder.SeedAsync(db);
+        await DatabaseSeeder.SeedAsync(db, passwordHasher);
     }
 }

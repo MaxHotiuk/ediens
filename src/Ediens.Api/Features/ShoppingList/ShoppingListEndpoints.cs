@@ -1,8 +1,8 @@
+using Ediens.Api.Common.Domain;
 using Ediens.Api.Common.Errors;
 using Ediens.Api.Data;
 using Ediens.Api.Entities;
 using Ediens.Api.Features.Common;
-using Ediens.Api.Features.Households;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -12,6 +12,9 @@ namespace Ediens.Api.Features.ShoppingList;
 
 public static class ShoppingListEndpoints
 {
+    private const decimal MaxQuantity = 100000m;
+    private const int MaxProductNameLength = 255;
+
     public static IEndpointRouteBuilder MapShoppingListEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var group = endpoints.MapGroup("/api/v1/households/{id:guid}/shopping-list")
@@ -27,15 +30,26 @@ public static class ShoppingListEndpoints
         {
             var userId = UserContext.GetCurrentUserId(context);
 
-            if (!await HouseholdAccessValidator.IsMemberAsync(db, id, userId, ct))
+            if (!await HouseholdAccessValidator.CanMutateAsync(db, id, userId, ct))
             {
                 return EdiensResults.Forbidden(
                     context.Request.Path,
-                    $"The authenticated user is not a registered member of household '{id}'.",
-                    householdId: id);
+                    $"The authenticated user does not have permission to modify shopping list for household '{id}'.",
+                    householdId: id,
+                    requiredRole: HouseholdAccessValidator.RoleMember);
+            }
+
+            if (request.ClientChanges != null && request.ClientChanges.Count > 0)
+            {
+                var syncErrors = ValidateSyncChanges(request.ClientChanges);
+                if (syncErrors.Count > 0)
+                {
+                    return EdiensResults.ValidationProblem(context.Request.Path, errors: syncErrors);
+                }
             }
 
             var householdItems = await db.ShoppingListItems
+                .Include(s => s.AddedByUser)
                 .Where(s => s.HouseholdId == id)
                 .ToListAsync(ct);
 
@@ -45,11 +59,8 @@ public static class ShoppingListEndpoints
             {
                 foreach (var change in request.ClientChanges)
                 {
-                    if (string.IsNullOrWhiteSpace(change.ProductName) || change.Quantity <= 0)
-                        continue;
-
                     var trimmedName = change.ProductName.Trim();
-                    var normalizedUnit = string.IsNullOrWhiteSpace(change.Unit) ? "pcs" : change.Unit.Trim();
+                    var normalizedUnit = change.Unit.Trim().ToLowerInvariant();
                     var clientTime = change.ClientUpdatedAt.ToUniversalTime();
 
                     var existing = householdItems.FirstOrDefault(s => s.Id == change.Id);
@@ -71,6 +82,11 @@ public static class ShoppingListEndpoints
                             if (collision != null)
                             {
                                 collision.Quantity += convertedQty;
+                                if (TryConvertQuantity(existing.PlannedQuantity, existing.Unit, collision.Unit, out var convertedPlannedQty))
+                                {
+                                    collision.PlannedQuantity += convertedPlannedQty;
+                                }
+                                collision.ProductId ??= existing.ProductId;
                                 collision.UpdatedAt = clientTime;
                                 collision.Version += 1;
                                 db.ShoppingListItems.Remove(existing);
@@ -80,6 +96,7 @@ public static class ShoppingListEndpoints
                             {
                                 existing.ProductName = trimmedName;
                                 existing.Quantity = change.Quantity;
+                                existing.PlannedQuantity = Math.Min(existing.PlannedQuantity, change.Quantity);
                                 existing.Unit = normalizedUnit;
                                 existing.IsPurchased = change.IsPurchased;
                                 existing.UpdatedAt = clientTime;
@@ -131,24 +148,16 @@ public static class ShoppingListEndpoints
             }
 
             var allItems = await db.ShoppingListItems
+                .Include(s => s.AddedByUser)
                 .Where(s => s.HouseholdId == id)
                 .OrderBy(s => s.IsPurchased)
                 .ThenBy(s => s.ProductName)
                 .ToListAsync(ct);
 
-            var responseItems = allItems.Select(s => new ShoppingListItemResponse(
-                Id: s.Id,
-                ProductName: s.ProductName,
-                Quantity: s.Quantity,
-                Unit: s.Unit,
-                IsPurchased: s.IsPurchased,
-                UpdatedAt: s.UpdatedAt
-            )).ToList();
-
             var response = new ShoppingListSyncResponse(
                 HouseholdId: id,
                 ServerTimestamp: DateTime.UtcNow,
-                Items: responseItems
+                Items: ToResponseItems(allItems)
             );
 
             return Results.Ok(response);
@@ -170,28 +179,21 @@ public static class ShoppingListEndpoints
                 return EdiensResults.Forbidden(
                     context.Request.Path,
                     $"The authenticated user is not a registered member of household '{id}'.",
-                    householdId: id);
+                    householdId: id,
+                    requiredRole: HouseholdAccessValidator.RoleMember);
             }
 
             var allItems = await db.ShoppingListItems
+                .Include(s => s.AddedByUser)
                 .Where(s => s.HouseholdId == id)
                 .OrderBy(s => s.IsPurchased)
                 .ThenBy(s => s.ProductName)
                 .ToListAsync(ct);
 
-            var responseItems = allItems.Select(s => new ShoppingListItemResponse(
-                Id: s.Id,
-                ProductName: s.ProductName,
-                Quantity: s.Quantity,
-                Unit: s.Unit,
-                IsPurchased: s.IsPurchased,
-                UpdatedAt: s.UpdatedAt
-            )).ToList();
-
             var response = new ShoppingListSyncResponse(
                 HouseholdId: id,
                 ServerTimestamp: DateTime.UtcNow,
-                Items: responseItems
+                Items: ToResponseItems(allItems)
             );
 
             return Results.Ok(response);
@@ -209,37 +211,28 @@ public static class ShoppingListEndpoints
         {
             var userId = UserContext.GetCurrentUserId(context);
 
-            if (!await HouseholdAccessValidator.IsMemberAsync(db, id, userId, ct))
+            if (!await HouseholdAccessValidator.CanMutateAsync(db, id, userId, ct))
             {
                 return EdiensResults.Forbidden(
                     context.Request.Path,
-                    $"The authenticated user is not a registered member of household '{id}'.",
-                    householdId: id);
+                    $"The authenticated user does not have permission to modify shopping list for household '{id}'.",
+                    householdId: id,
+                    requiredRole: HouseholdAccessValidator.RoleMember);
             }
 
-            if (string.IsNullOrWhiteSpace(request.ProductName) || request.Quantity <= 0)
+            var errors = ValidateAddItemRequest(request, out var trimmedName, out var normalizedUnit);
+            if (errors.Count > 0)
             {
-                return EdiensResults.ValidationProblem(
-                    context.Request.Path,
-                    errors: new Dictionary<string, string[]>
-                    {
-                        ["productName"] = string.IsNullOrWhiteSpace(request.ProductName)
-                            ? new[] { "Product name is required." }
-                            : Array.Empty<string>(),
-                        ["quantity"] = request.Quantity <= 0
-                            ? new[] { "Quantity must be greater than zero." }
-                            : Array.Empty<string>()
-                    });
+                return EdiensResults.ValidationProblem(context.Request.Path, errors: errors);
             }
 
             var householdItems = await db.ShoppingListItems
+                .Include(s => s.AddedByUser)
                 .Where(s => s.HouseholdId == id)
                 .ToListAsync(ct);
 
             ConsolidateDuplicateShoppingItems(db, householdItems);
 
-            var trimmedName = request.ProductName.Trim();
-            var normalizedUnit = string.IsNullOrWhiteSpace(request.Unit) ? "pcs" : request.Unit.Trim();
             var now = DateTime.UtcNow;
 
             var existingMatch = FindMatchingShoppingItem(
@@ -280,13 +273,14 @@ public static class ShoppingListEndpoints
 
             await db.SaveChangesAsync(ct);
 
-            return Results.Ok(new ShoppingListItemResponse(
-                Id: resultItem.Id,
-                ProductName: resultItem.ProductName,
-                Quantity: resultItem.Quantity,
-                Unit: resultItem.Unit,
-                IsPurchased: resultItem.IsPurchased,
-                UpdatedAt: resultItem.UpdatedAt));
+            if (resultItem.AddedByUser == null && resultItem.AddedByUserId.HasValue)
+            {
+                resultItem.AddedByUser = await db.Users
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(u => u.Id == resultItem.AddedByUserId.Value, ct);
+            }
+
+            return Results.Ok(ToResponseItem(resultItem));
         })
         .WithName("AddShoppingListItem")
         .WithSummary("Додати товар до списку покупок із перевіркою дублікатів та сумуванням кількості");
@@ -301,22 +295,29 @@ public static class ShoppingListEndpoints
         {
             var userId = UserContext.GetCurrentUserId(context);
 
-            if (!await HouseholdAccessValidator.IsMemberAsync(db, id, userId, ct))
+            if (!await HouseholdAccessValidator.CanMutateAsync(db, id, userId, ct))
             {
                 return EdiensResults.Forbidden(
                     context.Request.Path,
-                    $"The authenticated user is not a registered member of household '{id}'.",
-                    householdId: id);
+                    $"The authenticated user does not have permission to modify shopping list for household '{id}'.",
+                    householdId: id,
+                    requiredRole: HouseholdAccessValidator.RoleMember);
             }
 
             var item = await db.ShoppingListItems
                 .FirstOrDefaultAsync(s => s.Id == itemId && s.HouseholdId == id, ct);
 
-            if (item != null)
+            if (item == null)
             {
-                db.ShoppingListItems.Remove(item);
-                await db.SaveChangesAsync(ct);
+                return EdiensResults.NotFound(
+                    context.Request.Path,
+                    $"Shopping list item '{itemId}' could not be found in household '{id}'.",
+                    resourceType: "ShoppingListItem",
+                    resourceId: itemId.ToString());
             }
+
+            db.ShoppingListItems.Remove(item);
+            await db.SaveChangesAsync(ct);
 
             return Results.NoContent();
         })
@@ -332,12 +333,13 @@ public static class ShoppingListEndpoints
         {
             var userId = UserContext.GetCurrentUserId(context);
 
-            if (!await HouseholdAccessValidator.IsMemberAsync(db, id, userId, ct))
+            if (!await HouseholdAccessValidator.CanMutateAsync(db, id, userId, ct))
             {
                 return EdiensResults.Forbidden(
                     context.Request.Path,
-                    $"The authenticated user is not a registered member of household '{id}'.",
-                    householdId: id);
+                    $"The authenticated user does not have permission to modify shopping list for household '{id}'.",
+                    householdId: id,
+                    requiredRole: HouseholdAccessValidator.RoleMember);
             }
 
             var purchasedItems = await db.ShoppingListItems
@@ -365,12 +367,13 @@ public static class ShoppingListEndpoints
         {
             var userId = UserContext.GetCurrentUserId(context);
 
-            if (!await HouseholdAccessValidator.IsMemberAsync(db, id, userId, ct))
+            if (!await HouseholdAccessValidator.CanMutateAsync(db, id, userId, ct))
             {
                 return EdiensResults.Forbidden(
                     context.Request.Path,
-                    $"The authenticated user is not a registered member of household '{id}'.",
-                    householdId: id);
+                    $"The authenticated user does not have permission to transfer shopping list items for household '{id}'.",
+                    householdId: id,
+                    requiredRole: HouseholdAccessValidator.RoleMember);
             }
 
             var strategy = db.Database.CreateExecutionStrategy();
@@ -407,21 +410,56 @@ public static class ShoppingListEndpoints
                         ));
                     }
 
-                    var overridesMap = request?.Items?.ToDictionary(i => i.ItemId) 
+                    var overridesMap = request?.Items?.ToDictionary(i => i.ItemId)
                         ?? new Dictionary<Guid, TransferShoppingListItemRequest>();
-                    var validLocations = new[] { "Fridge", "Freezer", "Pantry" };
-                    var transferredSummaries = new List<TransferredInventoryItemSummary>();
 
-                    foreach (var sItem in itemsToTransfer)
+                    var preparedTransfers = new List<(ShoppingListItem Item, string Location, decimal BaseQuantity, string BaseUnit, DateTime ExpiresAt)>();
+                    var validationErrors = new Dictionary<string, string[]>();
+
+                    for (var idx = 0; idx < itemsToTransfer.Count; idx++)
                     {
+                        var sItem = itemsToTransfer[idx];
                         overridesMap.TryGetValue(sItem.Id, out var itemOverride);
-
                         var smart = ProductSmartClassifier.GetDefaults(sItem.ProductName);
 
-                        var location = itemOverride?.Location;
-                        if (string.IsNullOrWhiteSpace(location) || !validLocations.Contains(location, StringComparer.OrdinalIgnoreCase))
+                        string resolvedLocation;
+                        if (!string.IsNullOrWhiteSpace(itemOverride?.Location))
                         {
-                            location = smart.Location;
+                            if (!UnitHelper.TryNormalizeLocation(itemOverride.Location, out resolvedLocation))
+                            {
+                                validationErrors[$"items[{idx}].location"] = new[]
+                                {
+                                    $"Location '{itemOverride.Location}' is invalid. Permitted: Fridge, Freezer, Pantry."
+                                };
+                                continue;
+                            }
+                        }
+                        else
+                        {
+                            resolvedLocation = smart.Location;
+                        }
+
+                        var rawQuantity = itemOverride?.Quantity ?? sItem.Quantity;
+                        if (rawQuantity <= 0 || rawQuantity > MaxQuantity)
+                        {
+                            validationErrors[$"items[{idx}].quantity"] = new[]
+                            {
+                                $"Quantity must be greater than 0 and at most {MaxQuantity}."
+                            };
+                            continue;
+                        }
+
+                        var rawUnit = !string.IsNullOrWhiteSpace(itemOverride?.Unit)
+                            ? itemOverride.Unit.Trim()
+                            : sItem.Unit;
+
+                        if (!UnitHelper.TryNormalizeToBaseUnit(rawUnit, rawQuantity, out var baseUnit, out var baseQuantity))
+                        {
+                            validationErrors[$"items[{idx}].unit"] = new[]
+                            {
+                                $"Unit '{rawUnit}' is invalid or unsupported for inventory transfer. Supported: g, kg, ml, l, pcs."
+                            };
+                            continue;
                         }
 
                         DateTime expiresAt;
@@ -434,11 +472,19 @@ public static class ShoppingListEndpoints
                             expiresAt = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(smart.ShelfLifeDays), DateTimeKind.Utc);
                         }
 
-                        var quantity = itemOverride?.Quantity ?? sItem.Quantity;
-                        if (quantity <= 0) quantity = sItem.Quantity > 0 ? sItem.Quantity : 1;
+                        preparedTransfers.Add((sItem, resolvedLocation, baseQuantity, baseUnit, expiresAt));
+                    }
 
-                        var unit = !string.IsNullOrWhiteSpace(itemOverride?.Unit) ? itemOverride.Unit : sItem.Unit;
-                        if (string.IsNullOrWhiteSpace(unit)) unit = "pcs";
+                    if (validationErrors.Count > 0)
+                    {
+                        return EdiensResults.ValidationProblem(context.Request.Path, errors: validationErrors);
+                    }
+
+                    var transferredSummaries = new List<TransferredInventoryItemSummary>();
+
+                    foreach (var transfer in preparedTransfers)
+                    {
+                        var sItem = transfer.Item;
 
                         // Ensure product exists
                         Product? product = sItem.Product;
@@ -468,20 +514,26 @@ public static class ShoppingListEndpoints
                             await db.SaveChangesAsync(ct);
                         }
 
+                        var now = DateTime.UtcNow;
                         var inventoryItem = new InventoryItem
                         {
                             Id = Guid.NewGuid(),
                             HouseholdId = id,
                             ProductId = product.Id,
                             Product = product,
-                            Location = location,
-                            Quantity = quantity,
-                            Unit = unit,
-                            ExpiresAt = expiresAt,
+                            Location = transfer.Location,
+                            Quantity = transfer.BaseQuantity,
+                            Unit = transfer.BaseUnit,
+                            ExpiresAt = transfer.ExpiresAt,
                             OpenedAt = null,
-                            CreatedAt = DateTime.UtcNow,
-                            UpdatedAt = DateTime.UtcNow
+                            CreatedAt = now,
+                            UpdatedAt = now
                         };
+
+                        if (!isRelational)
+                        {
+                            inventoryItem.Version = 1;
+                        }
 
                         db.InventoryItems.Add(inventoryItem);
                         db.ShoppingListItems.Remove(sItem);
@@ -498,6 +550,7 @@ public static class ShoppingListEndpoints
                     }
 
                     await db.SaveChangesAsync(ct);
+                    await SyncFromPlannedInternalAsync(db, id, userId, ct);
 
                     if (tx != null)
                     {
@@ -537,12 +590,14 @@ public static class ShoppingListEndpoints
                 return EdiensResults.Forbidden(
                     context.Request.Path,
                     $"The authenticated user is not a registered member of household '{id}'.",
-                    householdId: id);
+                    householdId: id,
+                    requiredRole: HouseholdAccessValidator.RoleMember);
             }
 
             var (plannedRecipesCount, plannedNeeds) = await BuildPlannedNeedsAsync(db, id, ct);
 
             var manualShoppingItems = await db.ShoppingListItems
+                .Include(s => s.AddedByUser)
                 .Where(s => s.HouseholdId == id && !s.IsPurchased)
                 .OrderBy(s => s.ProductName)
                 .ToListAsync(ct);
@@ -567,11 +622,18 @@ public static class ShoppingListEndpoints
 
             foreach (var manual in manualShoppingItems)
             {
-                var key = (NormalizeKeyPart(manual.ProductName), NormalizeKeyPart(manual.Unit));
+                var rawUnit = string.IsNullOrWhiteSpace(manual.Unit) ? "pcs" : manual.Unit.Trim();
+                if (!UnitHelper.TryNormalizeToBaseUnit(rawUnit, manual.Quantity, out var normalizedUnit, out var normalizedQuantity))
+                {
+                    normalizedUnit = rawUnit.ToLowerInvariant();
+                    normalizedQuantity = manual.Quantity;
+                }
+
+                var key = (NormalizeKeyPart(manual.ProductName), NormalizeKeyPart(normalizedUnit));
                 if (combined.TryGetValue(key, out var existing))
                 {
                     existing.ProductId ??= manual.ProductId;
-                    existing.ManualQuantity += manual.Quantity;
+                    existing.ManualQuantity += normalizedQuantity;
                 }
                 else
                 {
@@ -579,11 +641,11 @@ public static class ShoppingListEndpoints
                     {
                         ProductId = manual.ProductId,
                         ProductName = manual.ProductName.Trim(),
-                        Unit = string.IsNullOrWhiteSpace(manual.Unit) ? "g" : manual.Unit.Trim(),
+                        Unit = normalizedUnit,
                         PlannedRequiredQuantity = 0m,
                         InStockQuantity = 0m,
                         MissingFromPlannedQuantity = 0m,
-                        ManualQuantity = manual.Quantity,
+                        ManualQuantity = normalizedQuantity,
                         RecipeTitles = new List<string>()
                     };
                 }
@@ -638,17 +700,19 @@ public static class ShoppingListEndpoints
         {
             var userId = UserContext.GetCurrentUserId(context);
 
-            if (!await HouseholdAccessValidator.IsMemberAsync(db, id, userId, ct))
+            if (!await HouseholdAccessValidator.CanMutateAsync(db, id, userId, ct))
             {
                 return EdiensResults.Forbidden(
                     context.Request.Path,
-                    $"The authenticated user is not a registered member of household '{id}'.",
-                    householdId: id);
+                    $"The authenticated user does not have permission to sync shopping list for household '{id}'.",
+                    householdId: id,
+                    requiredRole: HouseholdAccessValidator.RoleMember);
             }
 
             await SyncFromPlannedInternalAsync(db, id, userId, ct);
 
             var allItems = await db.ShoppingListItems
+                .Include(s => s.AddedByUser)
                 .Where(s => s.HouseholdId == id)
                 .OrderBy(s => s.IsPurchased)
                 .ThenBy(s => s.ProductName)
@@ -663,11 +727,80 @@ public static class ShoppingListEndpoints
         .WithName("SyncShoppingListFromPlannedRecipes")
         .WithSummary("Синхронізувати нестачу інгредієнтів із запланованих рецептів у список покупок");
 
-        // Map Households endpoint
-        endpoints.MapHouseholdEndpoints();
-
         return endpoints;
     }
+
+    private static Dictionary<string, string[]> ValidateAddItemRequest(
+        AddShoppingListItemRequest request,
+        out string trimmedName,
+        out string normalizedUnit)
+    {
+        var errors = new Dictionary<string, string[]>();
+        trimmedName = (request.ProductName ?? string.Empty).Trim();
+        var rawUnit = (request.Unit ?? string.Empty).Trim();
+
+        if (string.IsNullOrWhiteSpace(trimmedName))
+        {
+            errors["productName"] = new[] { "Product name is required." };
+        }
+        else if (trimmedName.Length > MaxProductNameLength)
+        {
+            errors["productName"] = new[] { $"Product name cannot exceed {MaxProductNameLength} characters." };
+        }
+
+        if (request.Quantity <= 0 || request.Quantity > MaxQuantity)
+        {
+            errors["quantity"] = new[] { $"Quantity must be greater than zero and at most {MaxQuantity}." };
+        }
+
+        if (!IsSupportedShoppingUnit(rawUnit))
+        {
+            errors["unit"] = new[] { $"Unit '{request.Unit}' is invalid. Supported: {string.Join(", ", UnitHelper.SupportedShoppingUnits)}." };
+            normalizedUnit = string.Empty;
+        }
+        else
+        {
+            normalizedUnit = rawUnit.ToLowerInvariant();
+        }
+
+        return errors;
+    }
+
+    private static Dictionary<string, string[]> ValidateSyncChanges(List<ShoppingListClientChange> changes)
+    {
+        var errors = new Dictionary<string, string[]>();
+
+        for (var i = 0; i < changes.Count; i++)
+        {
+            var change = changes[i];
+            var trimmedName = (change.ProductName ?? string.Empty).Trim();
+
+            if (string.IsNullOrWhiteSpace(trimmedName))
+            {
+                errors[$"clientChanges[{i}].productName"] = new[] { "Product name is required." };
+            }
+            else if (trimmedName.Length > MaxProductNameLength)
+            {
+                errors[$"clientChanges[{i}].productName"] = new[] { $"Product name cannot exceed {MaxProductNameLength} characters." };
+            }
+
+            if (change.Quantity <= 0 || change.Quantity > MaxQuantity)
+            {
+                errors[$"clientChanges[{i}].quantity"] = new[] { $"Quantity must be greater than zero and at most {MaxQuantity}." };
+            }
+
+            var rawUnit = (change.Unit ?? string.Empty).Trim();
+            if (!IsSupportedShoppingUnit(rawUnit))
+            {
+                errors[$"clientChanges[{i}].unit"] = new[] { $"Unit '{change.Unit}' is invalid. Supported: {string.Join(", ", UnitHelper.SupportedShoppingUnits)}." };
+            }
+        }
+
+        return errors;
+    }
+
+    private static bool IsSupportedShoppingUnit(string unit) =>
+        UnitHelper.SupportedShoppingUnits.Contains(unit, StringComparer.OrdinalIgnoreCase);
 
     internal static async Task SyncFromPlannedInternalAsync(
         EdiensDbContext db,
@@ -684,6 +817,7 @@ public static class ShoppingListEndpoints
         ConsolidateDuplicateShoppingItems(db, householdItems);
 
         var now = DateTime.UtcNow;
+        var matchedItemIds = new HashSet<Guid>();
 
         foreach (var need in plannedNeeds.Where(n => n.MissingFromPlannedQuantity > 0m))
         {
@@ -697,10 +831,20 @@ public static class ShoppingListEndpoints
 
             if (existingMatch != null)
             {
-                existingMatch.Quantity = Math.Max(existingMatch.Quantity, convertedMissingQty);
+                if (existingMatch.PlannedQuantity <= 0m)
+                {
+                    existingMatch.Quantity = Math.Max(existingMatch.Quantity, convertedMissingQty);
+                }
+                else
+                {
+                    var manualQty = Math.Max(0m, existingMatch.Quantity - existingMatch.PlannedQuantity);
+                    existingMatch.Quantity = manualQty + convertedMissingQty;
+                }
+                existingMatch.PlannedQuantity = convertedMissingQty;
                 existingMatch.ProductId ??= need.ProductId;
                 existingMatch.UpdatedAt = now;
                 existingMatch.Version += 1;
+                matchedItemIds.Add(existingMatch.Id);
             }
             else
             {
@@ -711,6 +855,7 @@ public static class ShoppingListEndpoints
                     ProductId = need.ProductId,
                     ProductName = need.ProductName.Trim(),
                     Quantity = need.MissingFromPlannedQuantity,
+                    PlannedQuantity = need.MissingFromPlannedQuantity,
                     Unit = need.Unit,
                     IsPurchased = false,
                     AddedByUserId = userId,
@@ -720,6 +865,28 @@ public static class ShoppingListEndpoints
                 };
                 db.ShoppingListItems.Add(newItem);
                 householdItems.Add(newItem);
+                matchedItemIds.Add(newItem.Id);
+            }
+        }
+
+        // Зменшуємо або видаляємо позиції, які були додані/збільшені через заплановані рецепти,
+        // але більше не потрібні (після видалення рецепта, зменшення порцій або поповнення запасів).
+        foreach (var item in householdItems
+            .Where(i => !i.IsPurchased && i.PlannedQuantity > 0m && !matchedItemIds.Contains(i.Id))
+            .ToList())
+        {
+            var manualQty = Math.Max(0m, item.Quantity - item.PlannedQuantity);
+            if (manualQty <= 0m)
+            {
+                db.ShoppingListItems.Remove(item);
+                householdItems.Remove(item);
+            }
+            else
+            {
+                item.Quantity = manualQty;
+                item.PlannedQuantity = 0m;
+                item.UpdatedAt = now;
+                item.Version += 1;
             }
         }
 
@@ -773,6 +940,10 @@ public static class ShoppingListEndpoints
             if (match != null)
             {
                 match.Quantity += convertedQty;
+                if (TryConvertQuantity(item.PlannedQuantity, item.Unit, match.Unit, out var convertedPlannedQty))
+                {
+                    match.PlannedQuantity += convertedPlannedQty;
+                }
                 match.ProductId ??= item.ProductId;
                 match.Version += 1;
                 db.ShoppingListItems.Remove(item);
@@ -791,51 +962,24 @@ public static class ShoppingListEndpoints
     private static string NormalizeKeyPart(string? value) =>
         (value ?? string.Empty).Trim().ToLowerInvariant();
 
-    private static bool TryConvertQuantity(decimal quantity, string? fromUnit, string? toUnit, out decimal converted)
-    {
-        var from = NormalizeKeyPart(fromUnit);
-        var to = NormalizeKeyPart(toUnit);
+    internal static bool TryConvertQuantity(decimal quantity, string? fromUnit, string? toUnit, out decimal converted) =>
+        UnitHelper.TryConvertQuantity(quantity, fromUnit, toUnit, out converted);
 
-        if (from == to)
-        {
-            converted = quantity;
-            return true;
-        }
-
-        if (from == "kg" && to == "g")
-        {
-            converted = quantity * 1000m;
-            return true;
-        }
-        if (from == "g" && to == "kg")
-        {
-            converted = quantity / 1000m;
-            return true;
-        }
-        if (from == "l" && to == "ml")
-        {
-            converted = quantity * 1000m;
-            return true;
-        }
-        if (from == "ml" && to == "l")
-        {
-            converted = quantity / 1000m;
-            return true;
-        }
-
-        converted = 0m;
-        return false;
-    }
-
-    private static List<ShoppingListItemResponse> ToResponseItems(IEnumerable<ShoppingListItem> items) =>
-        items.Select(s => new ShoppingListItemResponse(
+    private static ShoppingListItemResponse ToResponseItem(ShoppingListItem s) =>
+        new(
             Id: s.Id,
+            HouseholdId: s.HouseholdId,
             ProductName: s.ProductName,
             Quantity: s.Quantity,
             Unit: s.Unit,
             IsPurchased: s.IsPurchased,
+            AddedByUserId: s.AddedByUserId,
+            AddedByName: s.AddedByUser?.DisplayName ?? s.AddedByUser?.Email,
             UpdatedAt: s.UpdatedAt
-        )).ToList();
+        );
+
+    private static List<ShoppingListItemResponse> ToResponseItems(IEnumerable<ShoppingListItem> items) =>
+        items.Select(ToResponseItem).ToList();
 
     private static async Task<(int PlannedRecipesCount, List<PlannedNeedResult> Needs)> BuildPlannedNeedsAsync(
         EdiensDbContext db,
@@ -849,9 +993,10 @@ public static class ShoppingListEndpoints
             .Where(p => p.HouseholdId == householdId)
             .ToListAsync(ct);
 
+        var now = DateTime.UtcNow;
         var inventoryItems = await db.InventoryItems
             .Include(i => i.Product)
-            .Where(i => i.HouseholdId == householdId && i.Quantity > 0)
+            .Where(i => i.HouseholdId == householdId && i.Quantity > 0 && i.ExpiresAt >= now)
             .ToListAsync(ct);
 
         var aggregated = new Dictionary<(string Name, string Unit), PlannedNeedAccumulator>();
@@ -870,9 +1015,15 @@ public static class ShoppingListEndpoints
                 if (string.IsNullOrWhiteSpace(productName) || ing.Quantity <= 0m)
                     continue;
 
-                var unit = string.IsNullOrWhiteSpace(ing.Unit) ? "g" : ing.Unit.Trim();
+                var rawUnit = string.IsNullOrWhiteSpace(ing.Unit) ? "g" : ing.Unit.Trim();
+                var rawRequired = ing.Quantity * servings;
+                if (!UnitHelper.TryNormalizeToBaseUnit(rawUnit, rawRequired, out var unit, out var required))
+                {
+                    unit = rawUnit.ToLowerInvariant();
+                    required = rawRequired;
+                }
+
                 var key = (NormalizeKeyPart(productName), NormalizeKeyPart(unit));
-                var required = ing.Quantity * servings;
 
                 if (!aggregated.TryGetValue(key, out var acc))
                 {

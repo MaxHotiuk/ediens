@@ -1,0 +1,24 @@
+{
+  "id": "W4-4B",
+  "wave": 4,
+  "title": "Core UI Primitives Library (Dark Botanical Obsidian)",
+  "status": "DONE",
+  "branch": "feat/ediens-overhaul",
+  "dependencies": ["W3-3A", "W3-3B", "W3-3C", "W3-3D"],
+  "owned_files": [
+    "src/ediens-web/src/components/ui/Button.tsx",
+    "src/ediens-web/src/components/ui/Card.tsx",
+    "src/ediens-web/src/components/ui/Input.tsx",
+    "src/ediens-web/src/components/ui/Badge.tsx",
+    "src/ediens-web/src/components/ui/Modal.tsx",
+    "src/ediens-web/src/components/ui/Toast.tsx",
+    "src/ediens-web/src/components/ui/RateLimitBanner.tsx",
+    "src/ediens-web/src/components/ui/ConflictResolutionModal.tsx",
+    "src/ediens-web/src/components/ui/index.ts"
+  ],
+  "read_only_files": [
+    "src/ediens-web/src/components/ui/MacroRing.tsx",
+    "src/ediens-web/src/lib/utils.ts",
+    "src/ediens-web/src/types/api.ts"
+  ]
+}

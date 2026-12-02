@@ -1,0 +1,16 @@
+{
+  "id": "W4-4C",
+  "wave": 4,
+  "title": "Bespoke SVG Data Visualizations & Media Components",
+  "status": "DONE",
+  "branch": "feat/ediens-overhaul",
+  "dependencies": ["W3-3A", "W3-3B", "W3-3C", "W3-3D"],
+  "owned_files": [
+    "src/ediens-web/src/components/ui/MacroRing.tsx",
+    "src/ediens-web/src/components/viz/**"
+  ],
+  "read_only_files": [
+    "src/ediens-web/src/lib/utils.ts",
+    "src/ediens-web/src/types/api.ts"
+  ]
+}

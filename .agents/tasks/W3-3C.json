@@ -1,0 +1,22 @@
+{
+  "id": "W3-3C",
+  "wave": 3,
+  "title": "Slop Purge & Logic Fix: Inventory & Shopping",
+  "status": "DONE",
+  "branch": "feat/ediens-overhaul",
+  "dependencies": ["W2-2B"],
+  "owned_files": [
+    "src/ediens-web/src/pages/InventoryPage.tsx",
+    "src/ediens-web/src/pages/ShoppingListPage.tsx",
+    "src/ediens-web/src/features/inventory/**",
+    "src/ediens-web/src/features/shopping/**"
+  ],
+  "read_only_files": [
+    ".agents/reports/wave1-fe-be-sync.md",
+    ".agents/reports/wave1-ui-slop-audit.md",
+    "src/ediens-web/src/types/**",
+    "src/ediens-web/src/api/**",
+    "src/ediens-web/src/lib/**",
+    "src/ediens-web/src/components/ui/**"
+  ]
+}

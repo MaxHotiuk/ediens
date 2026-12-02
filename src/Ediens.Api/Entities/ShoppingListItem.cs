@@ -12,6 +12,7 @@ public class ShoppingListItem
 
     public string ProductName { get; set; } = string.Empty;
     public decimal Quantity { get; set; }
+    public decimal PlannedQuantity { get; set; }
     public string Unit { get; set; } = "g"; // "g", "ml", "pcs"
     public bool IsPurchased { get; set; }
 

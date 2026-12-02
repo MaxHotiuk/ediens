@@ -6,6 +6,7 @@
 import {
   ProblemDetails,
   ProblemErrorCode,
+  ValidationErrorField,
   ConcurrentModificationExtensions,
   InsufficientInventoryExtensions,
   RateLimitExtensions,
@@ -206,6 +207,11 @@ export function parseProblemDetails(error: unknown): ProblemDetails {
     }
   }
 
+  const rawErrors = data.errors ?? extensions.errors;
+  if (data.invalidParams !== undefined && !('invalidParams' in extensions)) {
+    extensions.invalidParams = data.invalidParams;
+  }
+
   return {
     type,
     title,
@@ -215,7 +221,7 @@ export function parseProblemDetails(error: unknown): ProblemDetails {
     errorCode,
     traceId,
     timestamp: typeof data.timestamp === 'string' ? data.timestamp : new Date().toISOString(),
-    errors: data.errors as Record<string, string[]> | undefined,
+    errors: rawErrors as Record<string, string[]> | ValidationErrorField[] | undefined,
     extensions,
   };
 }
@@ -258,12 +264,15 @@ export function handleApiError(error: unknown): EdiensApiError {
           'idempotency-conflict',
           problem as unknown as ProblemDetails<IdempotencyConflictExtensions>
         );
-      } else {
+      } else if (problem.errorCode === 'CONCURRENT_MODIFICATION') {
         // Concurrency modification (ETag conflict) -> Conflict Resolution Modal
         errorBus.emit<ProblemDetails<ConcurrentModificationExtensions>>(
           'concurrent-modification',
           problem as unknown as ProblemDetails<ConcurrentModificationExtensions>
         );
+      } else {
+        // E.g. duplicate product (409 VALIDATION_FAILED) or EMAIL_ALREADY_EXISTS
+        errorBus.emit<ProblemDetails>('validation-error', problem);
       }
       break;
 
@@ -308,6 +317,10 @@ export function handleApiError(error: unknown): EdiensApiError {
  */
 export const ErrorListeners = {
   onValidationError: (cb: (problem: ProblemDetails) => void) => errorBus.on<ProblemDetails>('validation-error', cb),
+
+  onUnauthorized: (cb: (problem: ProblemDetails) => void) => errorBus.on<ProblemDetails>('unauthorized', cb),
+
+  onSessionExpired: (cb: (problem: ProblemDetails) => void) => errorBus.on<ProblemDetails>('session-expired', cb),
 
   onHouseholdAccessDenied: (cb: (problem: ProblemDetails<HouseholdAccessDeniedExtensions>) => void) =>
     errorBus.on<ProblemDetails<HouseholdAccessDeniedExtensions>>('household-access-denied', cb),

@@ -1,0 +1,20 @@
+{
+  "id": "W5-5C",
+  "wave": 5,
+  "title": "Recipes Gallery Cards & Full-Bleed Recipe Detail Redesign",
+  "status": "DONE",
+  "branch": "feat/ediens-overhaul",
+  "dependencies": ["W4-4A", "W4-4B", "W4-4C"],
+  "owned_files": [
+    "src/ediens-web/src/pages/RecipeDetailPage.tsx",
+    "src/ediens-web/src/features/recipes/**"
+  ],
+  "read_only_files": [
+    "src/ediens-web/src/components/ui/**",
+    "src/ediens-web/src/components/viz/**",
+    "src/ediens-web/src/api/**",
+    "src/ediens-web/src/types/api.ts",
+    "src/ediens-web/src/lib/**"
+  ]
+}
+

@@ -1,0 +1,28 @@
+{
+  "id": "W3-3A",
+  "wave": 3,
+  "title": "Frontend Auth Engine, API Client & Type Contracts",
+  "status": "DONE",
+  "branch": "feat/ediens-overhaul",
+  "dependencies": ["W2-2A", "W2-2B", "W2-2C", "W2-2D"],
+  "owned_files": [
+    "src/ediens-web/src/types/**",
+    "src/ediens-web/src/api/**",
+    "src/ediens-web/src/features/auth/**",
+    "src/ediens-web/src/App.tsx"
+  ],
+  "read_only_files": [
+    ".agents/reports/wave1-fe-be-sync.md",
+    ".agents/reports/wave1-auth-blueprint.md",
+    ".agents/reports/wave1-ui-slop-audit.md",
+    "src/Ediens.Api/Features/Auth/**",
+    "src/Ediens.Api/Features/Households/**",
+    "src/Ediens.Api/Features/Inventory/**",
+    "src/Ediens.Api/Features/Meals/**",
+    "src/Ediens.Api/Features/Nutrition/**",
+    "src/Ediens.Api/Features/Products/**",
+    "src/Ediens.Api/Features/Recipes/**",
+    "src/Ediens.Api/Features/ShoppingList/**",
+    "src/ediens-web/src/lib/**"
+  ]
+}

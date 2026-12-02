@@ -1,15 +1,29 @@
-import { useState, useEffect, useCallback } from 'react';
-import { NutritionTargets, MacroProgress, MealLog, MealType, MeasurementUnit } from '../../types/api';
-import { ediensApi, EdiensApiError } from '../../api/client';
-import { MacroRing } from '../../components/ui/MacroRing';
-import { Card } from '../../components/ui/Card';
-import { Button } from '../../components/ui/Button';
-import { MealLogForm } from './MealLogForm';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import {
+  NutritionTargets,
+  MacroProgress,
+  MealLog,
+  CreateMealLogRequest,
+  ProductCatalogItem,
+  InventoryItem,
+  MealType,
+} from '../../types/api';
+import { ediensApi, EdiensApiError, generateUuid } from '../../api/client';
+import { MacroSummaryHero } from './MacroSummaryHero';
+import { FoodQuickSearchPanel } from './FoodQuickSearchPanel';
+import { MealLogForm, MealLogPayload, MealLogPrefillRequest } from './MealLogForm';
 import { MealHistoryList } from './MealHistoryList';
 import { EditTargetsModal } from './EditTargetsModal';
-import { Activity, Target, Flame, RotateCcw } from 'lucide-react';
+import {
+  FrequentMealSuggestion,
+  deriveFrequentMeals,
+  getTodayUtcDate,
+  normalizeInventoryPortion,
+} from './macroUtils';
+import { inferDefaultUnit } from '../../lib/storageHeuristics';
 
 export interface MacroTrackerViewProps {
+  householdId?: string;
   onShowToast: (title: string, desc: string, variant?: 'info' | 'success' | 'warning' | 'error') => void;
 }
 
@@ -18,6 +32,9 @@ const defaultProgress: MacroProgress = {
   protein: { current: 0, target: 160, remaining: 160 },
   fat: { current: 0, target: 65, remaining: 65 },
   carbs: { current: 0, target: 240, remaining: 240 },
+  remainingCalories: 2200,
+  remainingProtein: 160,
+  percentages: { calories: 0, protein: 0, fat: 0, carbs: 0 },
 };
 
 const defaultTargets: NutritionTargets = {
@@ -27,38 +44,109 @@ const defaultTargets: NutritionTargets = {
   targetCarbs: 240,
 };
 
-export function MacroTrackerView({ onShowToast }: MacroTrackerViewProps) {
+function isLogMealQuickAction(event: Event): boolean {
+  const custom = event as CustomEvent<string | { action?: string; type?: string } | undefined>;
+  const detail = custom.detail;
+  if (typeof detail === 'string') {
+    return detail === 'log-meal';
+  }
+  if (detail && typeof detail === 'object') {
+    return detail.action === 'log-meal' || detail.type === 'log-meal';
+  }
+  return false;
+}
+
+function normalizeMealType(rawType: string | undefined): MealType {
+  if (rawType === 'Breakfast' || rawType === 'Lunch' || rawType === 'Dinner' || rawType === 'Snack') {
+    return rawType;
+  }
+  return 'Snack';
+}
+
+export function MacroTrackerView({ householdId, onShowToast }: MacroTrackerViewProps) {
   const [targets, setTargets] = useState<NutritionTargets>(defaultTargets);
   const [progress, setProgress] = useState<MacroProgress>(defaultProgress);
   const [meals, setMeals] = useState<MealLog[]>([]);
+  const [recentHistoryMeals, setRecentHistoryMeals] = useState<MealLog[]>([]);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+  const [prefill, setPrefill] = useState<MealLogPrefillRequest | null>(null);
+
+  const prefillVersionRef = useRef(0);
+  const inventoryLookupSeqRef = useRef(0);
+
+  const triggerPrefill = useCallback(
+    (next: Omit<MealLogPrefillRequest, 'version'>) => {
+      prefillVersionRef.current += 1;
+      setPrefill({
+        ...next,
+        version: prefillVersionRef.current,
+      });
+    },
+    []
+  );
 
   const loadData = useCallback(async () => {
+    const todayStr = getTodayUtcDate();
     try {
-      const [targetsData, progressData, mealsData] = await Promise.all([
+      const [targetsData, progressData, mealsData, historyData] = await Promise.all([
         ediensApi.nutrition.getTargets(),
-        ediensApi.nutrition.getProgress(),
-        ediensApi.meals.getMeals(),
+        ediensApi.nutrition.getProgress(todayStr),
+        ediensApi.meals.getMeals({ date: todayStr }),
+        ediensApi.meals.getMeals().catch(() => [] as MealLog[]),
       ]);
 
-      if (targetsData) {
-        setTargets(targetsData);
-      }
-      if (progressData) {
-        setProgress(progressData);
-      }
-      if (mealsData) {
-        setMeals(mealsData);
-      }
+      if (targetsData) setTargets(targetsData);
+      if (progressData) setProgress(progressData);
+      if (mealsData) setMeals(mealsData);
+      if (historyData) setRecentHistoryMeals(historyData);
     } catch (err: unknown) {
-      const msg = err instanceof EdiensApiError ? (err.problem?.detail || err.message) : 'Не вдалося завантажити макро-профіль із сервера';
+      const msg =
+        err instanceof EdiensApiError
+          ? err.problem?.detail || err.message
+          : 'Не вдалося завантажити макро-профіль із сервера';
       onShowToast('Помилка завантаження', msg, 'error');
     }
   }, [onShowToast]);
 
   useEffect(() => {
     loadData();
-  }, [loadData]);
+    const handleRefresh = () => {
+      loadData();
+    };
+    const handleQuickAction = (event: Event) => {
+      if (!isLogMealQuickAction(event)) return;
+      triggerPrefill({
+        focusInput: true,
+        scrollIntoView: true,
+      });
+    };
+
+    window.addEventListener('ediens:macros-updated', handleRefresh);
+    window.addEventListener('ediens:refresh-data', handleRefresh);
+    window.addEventListener('ediens:quick-action', handleQuickAction);
+
+    return () => {
+      window.removeEventListener('ediens:macros-updated', handleRefresh);
+      window.removeEventListener('ediens:refresh-data', handleRefresh);
+      window.removeEventListener('ediens:quick-action', handleQuickAction);
+    };
+  }, [loadData, triggerPrefill]);
+
+  const frequentMeals = useMemo(() => {
+    const source = recentHistoryMeals.length > 0 ? recentHistoryMeals : meals;
+    return deriveFrequentMeals(source, 6);
+  }, [recentHistoryMeals, meals]);
+
+  const handleManualRefresh = async () => {
+    setIsRefreshing(true);
+    try {
+      await loadData();
+      onShowToast('Оновлено', 'Дані КБЖВ синхронізовано із сервером.', 'info');
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
 
   const handleSaveTargets = async (newTargets: NutritionTargets) => {
     try {
@@ -67,26 +155,19 @@ export function MacroTrackerView({ onShowToast }: MacroTrackerViewProps) {
       onShowToast('Цілі оновлено', 'Добові норми КБЖВ успішно збережено в профіль.', 'success');
       await loadData();
     } catch (err: unknown) {
-      const msg = err instanceof EdiensApiError ? (err.problem?.detail || err.message) : 'Помилка збереження цілей';
+      const msg =
+        err instanceof EdiensApiError ? err.problem?.detail || err.message : 'Помилка збереження цілей';
       onShowToast('Помилка', msg, 'error');
+      throw err;
     }
   };
 
-  const handleLogMeal = async (mealData: {
-    mealType: MealType;
-    productName: string;
-    quantity: number;
-    unit: MeasurementUnit;
-    calories: number;
-    protein: number;
-    fat: number;
-    carbs: number;
-    idempotencyKey: string;
-  }) => {
-    try {
-      const response = await ediensApi.meals.logMeal(
-        {
+  const handleLogMeal = useCallback(
+    async (mealData: MealLogPayload) => {
+      try {
+        const payload: CreateMealLogRequest = {
           mealType: mealData.mealType,
+          loggedAt: mealData.loggedAt,
           items: [
             {
               productName: mealData.productName,
@@ -102,21 +183,26 @@ export function MacroTrackerView({ onShowToast }: MacroTrackerViewProps) {
           protein: mealData.protein,
           fat: mealData.fat,
           carbs: mealData.carbs,
-        },
-        mealData.idempotencyKey
-      );
+        };
 
-      onShowToast(
-        'Прийом їжі збережено',
-        `+${response.calories} ккал додано. Залишок перераховано атомарно.`,
-        'success'
-      );
-      await loadData();
-    } catch (err: unknown) {
-      const msg = err instanceof EdiensApiError ? (err.problem?.detail || err.message) : 'Помилка збереження прийому їжі';
-      onShowToast('Помилка логування', msg, 'error');
-    }
-  };
+        const response = await ediensApi.meals.logMeal(payload, mealData.idempotencyKey);
+
+        onShowToast(
+          'Прийом їжі збережено',
+          `+${Math.round(response.calories)} ккал додано до денного балансу.`,
+          'success'
+        );
+        window.dispatchEvent(new CustomEvent('ediens:macros-updated'));
+        await loadData();
+      } catch (err: unknown) {
+        const msg =
+          err instanceof EdiensApiError ? err.problem?.detail || err.message : 'Помилка збереження прийому їжі';
+        onShowToast('Помилка логування', msg, 'error');
+        throw err;
+      }
+    },
+    [loadData, onShowToast]
+  );
 
   const handleDeleteMeal = async (id: string) => {
     try {
@@ -125,236 +211,176 @@ export function MacroTrackerView({ onShowToast }: MacroTrackerViewProps) {
       onShowToast('Запис видалено', 'Калорії та макроси повернено до доступного бюджету.', 'info');
       await loadData();
     } catch (err: unknown) {
-      const msg = err instanceof EdiensApiError ? (err.problem?.detail || err.message) : 'Помилка видалення запису';
+      const msg =
+        err instanceof EdiensApiError ? err.problem?.detail || err.message : 'Помилка видалення запису';
       onShowToast('Помилка', msg, 'error');
     }
   };
 
+  const handleSelectCatalogProduct = (product: ProductCatalogItem) => {
+    inventoryLookupSeqRef.current += 1;
+    const inferredUnit = inferDefaultUnit(product.name);
+    const lowerName = product.name.toLowerCase();
+    const defaultQty =
+      inferredUnit === 'pcs'
+        ? lowerName.includes('яйц')
+          ? 2
+          : 1
+        : inferredUnit === 'ml'
+          ? 250
+          : 150;
+
+    triggerPrefill({
+      productName: product.name,
+      quantity: defaultQty,
+      unit: inferredUnit,
+      per100g: {
+        caloriesPer100g: product.caloriesPer100g,
+        proteinPer100g: product.proteinPer100g,
+        fatPer100g: product.fatPer100g,
+        carbsPer100g: product.carbsPer100g,
+      },
+      scrollIntoView: true,
+    });
+  };
+
+  const handleSelectInventoryItem = async (item: InventoryItem) => {
+    const seq = ++inventoryLookupSeqRef.current;
+    const portion = normalizeInventoryPortion(item);
+
+    triggerPrefill({
+      productName: item.productName,
+      quantity: portion.quantity,
+      unit: portion.unit,
+      directMacros: null,
+      per100g: null,
+      scrollIntoView: true,
+    });
+
+    try {
+      const matches = await ediensApi.products.search(item.productName, 1);
+      if (seq !== inventoryLookupSeqRef.current || matches.length === 0) return;
+
+      const best = matches[0];
+      triggerPrefill({
+        productName: item.productName,
+        quantity: portion.quantity,
+        unit: portion.unit,
+        per100g: {
+          caloriesPer100g: best.caloriesPer100g,
+          proteinPer100g: best.proteinPer100g,
+          fatPer100g: best.fatPer100g,
+          carbsPer100g: best.carbsPer100g,
+        },
+      });
+    } catch {
+      // Non-blocking enrichment; user can enter macros manually if catalog lookup fails
+    }
+  };
+
+  const handleQuickRepeatMeal = async (suggestion: FrequentMealSuggestion) => {
+    try {
+      await handleLogMeal({
+        mealType: suggestion.mealType,
+        productName: suggestion.productName,
+        quantity: suggestion.quantity,
+        unit: suggestion.unit,
+        calories: suggestion.calories,
+        protein: suggestion.protein,
+        fat: suggestion.fat,
+        carbs: suggestion.carbs,
+        idempotencyKey: generateUuid(),
+        loggedAt: new Date().toISOString(),
+      });
+    } catch {
+      // Error toast is already surfaced by handleLogMeal
+    }
+  };
+
+  const handleEditFrequentMeal = (suggestion: FrequentMealSuggestion) => {
+    inventoryLookupSeqRef.current += 1;
+    triggerPrefill({
+      productName: suggestion.productName,
+      quantity: suggestion.quantity,
+      unit: suggestion.unit,
+      mealType: suggestion.mealType,
+      directMacros: {
+        calories: suggestion.calories,
+        protein: suggestion.protein,
+        fat: suggestion.fat,
+        carbs: suggestion.carbs,
+      },
+      scrollIntoView: true,
+    });
+  };
+
+  const handleRepeatLoggedMeal = (meal: MealLog) => {
+    inventoryLookupSeqRef.current += 1;
+    const firstItem = meal.items && meal.items.length > 0 ? meal.items[0] : null;
+    const rawUnit = (firstItem?.unit || 'g').toLowerCase();
+    const unit = rawUnit === 'ml' ? 'ml' : rawUnit === 'pcs' ? 'pcs' : 'g';
+
+    triggerPrefill({
+      productName: firstItem?.productName || 'Прийом їжі',
+      quantity: firstItem?.quantity && firstItem.quantity > 0 ? firstItem.quantity : 100,
+      unit,
+      mealType: normalizeMealType(meal.mealType),
+      directMacros: {
+        calories: Math.round(meal.calories),
+        protein: Math.round(meal.protein * 10) / 10,
+        fat: Math.round(meal.fat * 10) / 10,
+        carbs: Math.round(meal.carbs * 10) / 10,
+      },
+      scrollIntoView: true,
+    });
+  };
+
+  const handleQuickCustomEntry = (initialName?: string) => {
+    inventoryLookupSeqRef.current += 1;
+    triggerPrefill({
+      ...(initialName ? { productName: initialName, directMacros: null, per100g: null } : {}),
+      focusInput: true,
+      scrollIntoView: true,
+    });
+  };
+
   return (
     <div className="space-y-6 animate-fade-in">
-      {/* View Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-white flex items-center gap-2.5">
-            <Activity className="h-6 w-6 text-amber-500" />
-            <span>Трекер макронутрієнтів (КБЖВ)</span>
-          </h1>
-          <p className="text-xs text-zinc-400 mt-1">
-            Контроль добового балансу калорій та макросів з автоматичним перерахунком залишкового бюджету.
-          </p>
-        </div>
+      <MacroSummaryHero
+        progress={progress}
+        onOpenEditTargets={() => setIsEditModalOpen(true)}
+        onRefresh={handleManualRefresh}
+        isRefreshing={isRefreshing}
+      />
 
-        <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            icon={<Target className="h-3.5 w-3.5 text-amber-400" />}
-            onClick={() => setIsEditModalOpen(true)}
-          >
-            Налаштувати цілі
-          </Button>
-
-          <Button
-            variant="ghost"
-            size="sm"
-            icon={<RotateCcw className="h-3.5 w-3.5" />}
-            onClick={() => {
-              loadData();
-              onShowToast('Оновлено', 'Дані КБЖВ синхронізовано із сервером.', 'info');
-            }}
-          >
-            Оновити
-          </Button>
-        </div>
-      </div>
-
-      {/* Top Banner: Ring & Progress Cards */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Concentric Macro Progress Ring Card */}
-        <Card className="flex flex-col items-center justify-center p-6 border-zinc-800/80 bg-zinc-950/70">
-          <div className="text-center mb-2">
-            <div className="text-xs font-semibold text-zinc-400 uppercase tracking-wider flex items-center justify-center gap-1.5">
-              <Flame className="h-4 w-4 text-amber-500" />
-              <span>Добовий баланс</span>
-            </div>
-            <p className="text-[11px] text-zinc-500">Динамічне концентричне макро-кільце</p>
-          </div>
-
-          <MacroRing
-            calories={progress.calories}
-            protein={progress.protein}
-            fat={progress.fat}
-            carbs={progress.carbs}
-            size={180}
-            strokeWidth={10}
-            showLegend={false}
+      <div className="grid grid-cols-1 lg:grid-cols-12 lg:grid-rows-[auto_1fr] gap-6 items-start">
+        <div className="lg:col-span-7 lg:col-start-1 lg:row-start-1 min-w-0">
+          <FoodQuickSearchPanel
+            householdId={householdId}
+            frequentMeals={frequentMeals}
+            onSelectCatalogProduct={handleSelectCatalogProduct}
+            onSelectInventoryItem={handleSelectInventoryItem}
+            onQuickRepeatMeal={handleQuickRepeatMeal}
+            onEditFrequentMeal={handleEditFrequentMeal}
+            onQuickCustomEntry={handleQuickCustomEntry}
           />
+        </div>
 
-          <div className="mt-3 text-center">
-            <div className="text-xs font-mono text-zinc-400">
-              Залишок бюджету:{' '}
-              <span className="font-bold text-amber-400 text-sm">
-                {progress.calories.remaining} ккал
-              </span>
-            </div>
-          </div>
-        </Card>
+        <div className="lg:col-span-5 lg:col-start-8 lg:row-start-1 lg:row-span-2 lg:sticky lg:top-24 min-w-0">
+          <MealLogForm onLogMeal={handleLogMeal} prefill={prefill} />
+        </div>
 
-        {/* Macro Detail Breakdown 4 Cards */}
-        <div className="lg:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
-          {/* Calories Card */}
-          <Card className="p-4 border-amber-900/30 bg-zinc-950/70 flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-semibold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-amber-500" />
-                  Калорії (Energy)
-                </span>
-                <span className="text-xs font-mono text-zinc-400">
-                  {Math.round((progress.calories.current / (progress.calories.target || 1)) * 100)}%
-                </span>
-              </div>
-              <div className="flex items-baseline gap-2">
-                <span className="text-2xl font-bold font-mono text-zinc-100">
-                  {progress.calories.current}
-                </span>
-                <span className="text-xs font-mono text-zinc-500">/ {progress.calories.target} ккал</span>
-              </div>
-              <div className="w-full bg-zinc-900 h-2 rounded-full overflow-hidden mt-3">
-                <div
-                  className="bg-amber-500 h-full rounded-full transition-all duration-500"
-                  style={{
-                    width: `${Math.min(
-                      100,
-                      (progress.calories.current / (progress.calories.target || 1)) * 100
-                    )}%`,
-                  }}
-                />
-              </div>
-            </div>
-            <div className="text-[11px] font-mono text-zinc-400 mt-3 pt-2 border-t border-zinc-900 flex justify-between">
-              <span>Залишилось:</span>
-              <span className="font-semibold text-amber-300">{progress.calories.remaining} ккал</span>
-            </div>
-          </Card>
-
-          {/* Protein Card */}
-          <Card className="p-4 border-sky-900/30 bg-zinc-950/70 flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-semibold uppercase tracking-wider text-sky-400 flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-sky-400" />
-                  Білки (Protein)
-                </span>
-                <span className="text-xs font-mono text-zinc-400">
-                  {Math.round((progress.protein.current / (progress.protein.target || 1)) * 100)}%
-                </span>
-              </div>
-              <div className="flex items-baseline gap-2">
-                <span className="text-2xl font-bold font-mono text-zinc-100">
-                  {progress.protein.current}г
-                </span>
-                <span className="text-xs font-mono text-zinc-500">/ {progress.protein.target}г</span>
-              </div>
-              <div className="w-full bg-zinc-900 h-2 rounded-full overflow-hidden mt-3">
-                <div
-                  className="bg-sky-400 h-full rounded-full transition-all duration-500"
-                  style={{
-                    width: `${Math.min(
-                      100,
-                      (progress.protein.current / (progress.protein.target || 1)) * 100
-                    )}%`,
-                  }}
-                />
-              </div>
-            </div>
-            <div className="text-[11px] font-mono text-zinc-400 mt-3 pt-2 border-t border-zinc-900 flex justify-between">
-              <span>Залишилось:</span>
-              <span className="font-semibold text-sky-300">{progress.protein.remaining}г</span>
-            </div>
-          </Card>
-
-          {/* Fat Card */}
-          <Card className="p-4 border-rose-900/30 bg-zinc-950/70 flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-semibold uppercase tracking-wider text-rose-400 flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-rose-400" />
-                  Жири (Fat)
-                </span>
-                <span className="text-xs font-mono text-zinc-400">
-                  {Math.round((progress.fat.current / (progress.fat.target || 1)) * 100)}%
-                </span>
-              </div>
-              <div className="flex items-baseline gap-2">
-                <span className="text-2xl font-bold font-mono text-zinc-100">
-                  {progress.fat.current}г
-                </span>
-                <span className="text-xs font-mono text-zinc-500">/ {progress.fat.target}г</span>
-              </div>
-              <div className="w-full bg-zinc-900 h-2 rounded-full overflow-hidden mt-3">
-                <div
-                  className="bg-rose-400 h-full rounded-full transition-all duration-500"
-                  style={{
-                    width: `${Math.min(
-                      100,
-                      (progress.fat.current / (progress.fat.target || 1)) * 100
-                    )}%`,
-                  }}
-                />
-              </div>
-            </div>
-            <div className="text-[11px] font-mono text-zinc-400 mt-3 pt-2 border-t border-zinc-900 flex justify-between">
-              <span>Залишилось:</span>
-              <span className="font-semibold text-rose-300">{progress.fat.remaining}г</span>
-            </div>
-          </Card>
-
-          {/* Carbs Card */}
-          <Card className="p-4 border-emerald-900/30 bg-zinc-950/70 flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-semibold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-emerald-400" />
-                  Вуглеводи (Carbs)
-                </span>
-                <span className="text-xs font-mono text-zinc-400">
-                  {Math.round((progress.carbs.current / (progress.carbs.target || 1)) * 100)}%
-                </span>
-              </div>
-              <div className="flex items-baseline gap-2">
-                <span className="text-2xl font-bold font-mono text-zinc-100">
-                  {progress.carbs.current}г
-                </span>
-                <span className="text-xs font-mono text-zinc-500">/ {progress.carbs.target}г</span>
-              </div>
-              <div className="w-full bg-zinc-900 h-2 rounded-full overflow-hidden mt-3">
-                <div
-                  className="bg-emerald-400 h-full rounded-full transition-all duration-500"
-                  style={{
-                    width: `${Math.min(
-                      100,
-                      (progress.carbs.current / (progress.carbs.target || 1)) * 100
-                    )}%`,
-                  }}
-                />
-              </div>
-            </div>
-            <div className="text-[11px] font-mono text-zinc-400 mt-3 pt-2 border-t border-zinc-900 flex justify-between">
-              <span>Залишилось:</span>
-              <span className="font-semibold text-emerald-300">{progress.carbs.remaining}г</span>
-            </div>
-          </Card>
+        <div className="lg:col-span-7 lg:col-start-1 lg:row-start-2 min-w-0">
+          <MealHistoryList
+            meals={meals}
+            frequentMeals={frequentMeals}
+            onDeleteMeal={handleDeleteMeal}
+            onQuickRepeatMeal={handleQuickRepeatMeal}
+            onRepeatLoggedMeal={handleRepeatLoggedMeal}
+          />
         </div>
       </div>
 
-      {/* Logging Form & Today's Meals Timeline */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <MealLogForm onLogMeal={handleLogMeal} />
-        <MealHistoryList meals={meals} onDeleteMeal={handleDeleteMeal} />
-      </div>
-
-      {/* Edit Targets Modal */}
       <EditTargetsModal
         isOpen={isEditModalOpen}
         onClose={() => setIsEditModalOpen(false)}

@@ -136,6 +136,44 @@ STATUS=$(curl -s -o "$TMP_DIR/ping.json" -w "%{http_code}" "$BASE_URL/api/v1/pin
 assert_status "GET /api/v1/ping" 200 "$STATUS" "$(cat "$TMP_DIR/ping.json" 2>/dev/null)"
 
 echo ""
+echo "--- 1b. Authentication & 401 Rejection Verification ---"
+STATUS=$(curl -s -D "$TMP_DIR/unauth.headers" -o "$TMP_DIR/unauth.json" -w "%{http_code}" \
+  "$BASE_URL/api/v1/households")
+assert_status "GET /api/v1/households (unauthenticated -> 401)" 401 "$STATUS" "$(cat "$TMP_DIR/unauth.json" 2>/dev/null)"
+assert_problem_json "401 Unauthenticated" "UNAUTHORIZED_ACCESS" "$TMP_DIR/unauth.json"
+
+STATUS=$(curl -s -D "$TMP_DIR/spoof.headers" -o "$TMP_DIR/spoof.json" -w "%{http_code}" \
+  -H "X-User-Id: $OLEG_USER" \
+  "$BASE_URL/api/v1/households")
+assert_status "GET /api/v1/households (spoofed X-User-Id ignored -> 401)" 401 "$STATUS" "$(cat "$TMP_DIR/spoof.json" 2>/dev/null)"
+
+STATUS=$(curl -s -D "$TMP_DIR/login_oleg.headers" -o "$TMP_DIR/login_oleg.json" -w "%{http_code}" \
+  -X POST "$BASE_URL/api/v1/auth/login" \
+  -H "Content-Type: application/json" \
+  -d '{"email":"oleg@ediens.app","password":"EdiensOleg2026!"}')
+assert_status "POST /api/v1/auth/login (oleg@ediens.app)" 200 "$STATUS" "$(cat "$TMP_DIR/login_oleg.json" 2>/dev/null)"
+OLEG_TOKEN=$(jq -r '.accessToken // empty' "$TMP_DIR/login_oleg.json" 2>/dev/null || echo "")
+if [ -z "$OLEG_TOKEN" ]; then
+  echo "  [FAIL] Login succeeded but accessToken is empty for oleg@ediens.app."
+  ERRORS=$((ERRORS + 1))
+else
+  echo "  ✓ Acquired Bearer JWT for oleg@ediens.app."
+  SUCCESSES=$((SUCCESSES + 1))
+fi
+
+STATUS=$(curl -s -D "$TMP_DIR/login_stranger.headers" -o "$TMP_DIR/login_stranger.json" -w "%{http_code}" \
+  -X POST "$BASE_URL/api/v1/auth/login" \
+  -H "Content-Type: application/json" \
+  -d '{"email":"stranger@ediens.app","password":"EdiensStranger2026!"}')
+assert_status "POST /api/v1/auth/login (stranger@ediens.app)" 200 "$STATUS" "$(cat "$TMP_DIR/login_stranger.json" 2>/dev/null)"
+STRANGER_TOKEN=$(jq -r '.accessToken // empty' "$TMP_DIR/login_stranger.json" 2>/dev/null || echo "")
+
+STATUS=$(curl -s -o "$TMP_DIR/auth_me.json" -w "%{http_code}" \
+  -H "Authorization: Bearer $OLEG_TOKEN" \
+  "$BASE_URL/api/v1/auth/me")
+assert_status "GET /api/v1/auth/me" 200 "$STATUS" "$(cat "$TMP_DIR/auth_me.json" 2>/dev/null)"
+
+echo ""
 echo "--- 2. OpenAPI Route Verification (Positive Suite) ---"
 
 # Route 1: POST /api/v1/inventory/items
@@ -143,7 +181,7 @@ EXPIRY_DATE=$(date -u -v+7d +"%Y-%m-%dT00:00:00Z" 2>/dev/null || date -u -d "+7 
 STATUS=$(curl -s -D "$TMP_DIR/inv_post.headers" -o "$TMP_DIR/inv_post.json" -w "%{http_code}" \
   -X POST "$BASE_URL/api/v1/inventory/items" \
   -H "Content-Type: application/json" \
-  -H "X-User-Id: $OLEG_USER" \
+  -H "Authorization: Bearer $OLEG_TOKEN" \
   -d "{
     \"householdId\": \"$MAIN_HOUSEHOLD\",
     \"productName\": \"Тестовий шпинат органічний\",
@@ -180,14 +218,14 @@ fi
 
 # Route 2: GET /api/v1/inventory/items
 STATUS=$(curl -s -o "$TMP_DIR/inv_list.json" -w "%{http_code}" \
-  -H "X-User-Id: $OLEG_USER" \
+  -H "Authorization: Bearer $OLEG_TOKEN" \
   "$BASE_URL/api/v1/inventory/items?householdId=$MAIN_HOUSEHOLD")
 assert_status "GET /api/v1/inventory/items?householdId=..." 200 "$STATUS" "$(cat "$TMP_DIR/inv_list.json" 2>/dev/null)"
 
 # Route 3: GET /api/v1/inventory/items/{id}
 if [ -n "$CREATED_ITEM_ID" ]; then
   STATUS=$(curl -s -o "$TMP_DIR/inv_get.json" -w "%{http_code}" \
-    -H "X-User-Id: $OLEG_USER" \
+    -H "Authorization: Bearer $OLEG_TOKEN" \
     "$BASE_URL/api/v1/inventory/items/$CREATED_ITEM_ID")
   assert_status "GET /api/v1/inventory/items/{id}" 200 "$STATUS" "$(cat "$TMP_DIR/inv_get.json" 2>/dev/null)"
 
@@ -196,7 +234,7 @@ if [ -n "$CREATED_ITEM_ID" ]; then
     STATUS=$(curl -s -D "$TMP_DIR/inv_patch.headers" -o "$TMP_DIR/inv_patch.json" -w "%{http_code}" \
       -X PATCH "$BASE_URL/api/v1/inventory/items/$CREATED_ITEM_ID" \
       -H "Content-Type: application/json" \
-      -H "X-User-Id: $OLEG_USER" \
+      -H "Authorization: Bearer $OLEG_TOKEN" \
       -H "If-Match: $CREATED_ETAG" \
       -d '{"quantityDelta": -50, "markOpened": false}')
     assert_status "PATCH /api/v1/inventory/items/{id} (with If-Match)" 200 "$STATUS" "$(cat "$TMP_DIR/inv_patch.json" 2>/dev/null)"
@@ -205,7 +243,7 @@ if [ -n "$CREATED_ITEM_ID" ]; then
   # Route 5: DELETE /api/v1/inventory/items/{id}
   STATUS=$(curl -s -o "$TMP_DIR/inv_delete.json" -w "%{http_code}" \
     -X DELETE "$BASE_URL/api/v1/inventory/items/$CREATED_ITEM_ID" \
-    -H "X-User-Id: $OLEG_USER")
+    -H "Authorization: Bearer $OLEG_TOKEN")
   assert_status "DELETE /api/v1/inventory/items/{id}" 204 "$STATUS" ""
 fi
 
@@ -214,7 +252,7 @@ IK_MEAL="0192e2b9-$(head -c 6 /dev/urandom | xxd -p)-7000-8000-000000000001"
 STATUS=$(curl -s -o "$TMP_DIR/meal_post.json" -w "%{http_code}" \
   -X POST "$BASE_URL/api/v1/meals/log" \
   -H "Content-Type: application/json" \
-  -H "X-User-Id: $OLEG_USER" \
+  -H "Authorization: Bearer $OLEG_TOKEN" \
   -H "Idempotency-Key: $IK_MEAL" \
   -d "{
     \"mealType\": \"Breakfast\",
@@ -229,7 +267,7 @@ assert_status "POST /api/v1/meals/log (with Idempotency-Key)" 201 "$STATUS" "$(c
 STATUS=$(curl -s -o "$TMP_DIR/nut_put.json" -w "%{http_code}" \
   -X PUT "$BASE_URL/api/v1/nutrition/targets" \
   -H "Content-Type: application/json" \
-  -H "X-User-Id: $OLEG_USER" \
+  -H "Authorization: Bearer $OLEG_TOKEN" \
   -d '{
     "targetCalories": 2350,
     "targetProtein": 165,
@@ -239,18 +277,19 @@ STATUS=$(curl -s -o "$TMP_DIR/nut_put.json" -w "%{http_code}" \
 assert_status "PUT /api/v1/nutrition/targets" 200 "$STATUS" "$(cat "$TMP_DIR/nut_put.json" 2>/dev/null)"
 
 STATUS=$(curl -s -o "$TMP_DIR/nut_get.json" -w "%{http_code}" \
-  -H "X-User-Id: $OLEG_USER" \
+  -H "Authorization: Bearer $OLEG_TOKEN" \
   "$BASE_URL/api/v1/nutrition/targets")
 assert_status "GET /api/v1/nutrition/targets" 200 "$STATUS" "$(cat "$TMP_DIR/nut_get.json" 2>/dev/null)"
 
 # Route 8: GET /api/v1/recipes/recommendations
 STATUS=$(curl -s -o "$TMP_DIR/rec_list.json" -w "%{http_code}" \
-  -H "X-User-Id: $OLEG_USER" \
+  -H "Authorization: Bearer $OLEG_TOKEN" \
   "$BASE_URL/api/v1/recipes/recommendations?householdId=$MAIN_HOUSEHOLD")
 assert_status "GET /api/v1/recipes/recommendations" 200 "$STATUS" "$(cat "$TMP_DIR/rec_list.json" 2>/dev/null)"
 
 # Route 9: GET /api/v1/products/barcode/{code}
 STATUS=$(curl -s -o "$TMP_DIR/product_barcode.json" -w "%{http_code}" \
+  -H "Authorization: Bearer $OLEG_TOKEN" \
   -H "X-Forwarded-For: 192.0.2.1" \
   "$BASE_URL/api/v1/products/barcode/$MILK_BARCODE")
 assert_status "GET /api/v1/products/barcode/{code}" 200 "$STATUS" "$(cat "$TMP_DIR/product_barcode.json" 2>/dev/null)"
@@ -260,7 +299,7 @@ SHOP_ITEM_ID="0192e2b5-$(head -c 2 /dev/urandom | xxd -p)-7000-8000-000000000001
 STATUS=$(curl -s -o "$TMP_DIR/shop_sync.json" -w "%{http_code}" \
   -X POST "$BASE_URL/api/v1/households/$MAIN_HOUSEHOLD/shopping-list/sync" \
   -H "Content-Type: application/json" \
-  -H "X-User-Id: $OLEG_USER" \
+  -H "Authorization: Bearer $OLEG_TOKEN" \
   -d "{
     \"lastSyncTimestamp\": \"$(date -u +"%Y-%m-%dT%H:%M:%SZ")\",
     \"clientChanges\": [
@@ -277,25 +316,25 @@ STATUS=$(curl -s -o "$TMP_DIR/shop_sync.json" -w "%{http_code}" \
 assert_status "POST /api/v1/households/{id}/shopping-list/sync" 200 "$STATUS" "$(cat "$TMP_DIR/shop_sync.json" 2>/dev/null)"
 
 STATUS=$(curl -s -o "$TMP_DIR/shop_get.json" -w "%{http_code}" \
-  -H "X-User-Id: $OLEG_USER" \
+  -H "Authorization: Bearer $OLEG_TOKEN" \
   "$BASE_URL/api/v1/households/$MAIN_HOUSEHOLD/shopping-list")
 assert_status "GET /api/v1/households/{id}/shopping-list" 200 "$STATUS" "$(cat "$TMP_DIR/shop_get.json" 2>/dev/null)"
 
 # Route 11: GET /api/v1/nutrition/progress
 STATUS=$(curl -s -o "$TMP_DIR/nut_progress.json" -w "%{http_code}" \
-  -H "X-User-Id: $OLEG_USER" \
+  -H "Authorization: Bearer $OLEG_TOKEN" \
   "$BASE_URL/api/v1/nutrition/progress?householdId=$MAIN_HOUSEHOLD")
 assert_status "GET /api/v1/nutrition/progress" 200 "$STATUS" "$(cat "$TMP_DIR/nut_progress.json" 2>/dev/null)"
 
 # Route 12: GET /api/v1/meals
 STATUS=$(curl -s -o "$TMP_DIR/meals_get.json" -w "%{http_code}" \
-  -H "X-User-Id: $OLEG_USER" \
+  -H "Authorization: Bearer $OLEG_TOKEN" \
   "$BASE_URL/api/v1/meals")
 assert_status "GET /api/v1/meals" 200 "$STATUS" "$(cat "$TMP_DIR/meals_get.json" 2>/dev/null)"
 
 # Route 13: GET /api/v1/households
 STATUS=$(curl -s -o "$TMP_DIR/households_get.json" -w "%{http_code}" \
-  -H "X-User-Id: $OLEG_USER" \
+  -H "Authorization: Bearer $OLEG_TOKEN" \
   "$BASE_URL/api/v1/households")
 assert_status "GET /api/v1/households" 200 "$STATUS" "$(cat "$TMP_DIR/households_get.json" 2>/dev/null)"
 
@@ -306,6 +345,7 @@ assert_status "GET /metrics" 200 "$STATUS" ""
 
 # Route 15: GET /api/v1/products/search (QOL-03 Text Search)
 STATUS=$(curl -s -o "$TMP_DIR/product_search.json" -w "%{http_code}" \
+  -H "Authorization: Bearer $OLEG_TOKEN" \
   "$BASE_URL/api/v1/products/search?query=вівсяні&limit=5")
 assert_status "GET /api/v1/products/search" 200 "$STATUS" "$(cat "$TMP_DIR/product_search.json" 2>/dev/null)"
 SEARCH_COUNT=$(jq '. | length' "$TMP_DIR/product_search.json" 2>/dev/null || echo "0")
@@ -321,13 +361,13 @@ fi
 STATUS=$(curl -s -o "$TMP_DIR/household_join.json" -w "%{http_code}" \
   -X POST "$BASE_URL/api/v1/households/join" \
   -H "Content-Type: application/json" \
-  -H "X-User-Id: $OLEG_USER" \
+  -H "Authorization: Bearer $OLEG_TOKEN" \
   -d '{"inviteCode": "EDIENS-77"}')
 assert_status "POST /api/v1/households/join" 200 "$STATUS" "$(cat "$TMP_DIR/household_join.json" 2>/dev/null)"
 
 # Route 17: GET /api/v1/households/{id}/members (QOL-05 Household Member Roster)
 STATUS=$(curl -s -o "$TMP_DIR/household_members.json" -w "%{http_code}" \
-  -H "X-User-Id: $OLEG_USER" \
+  -H "Authorization: Bearer $OLEG_TOKEN" \
   "$BASE_URL/api/v1/households/$MAIN_HOUSEHOLD/members")
 assert_status "GET /api/v1/households/{id}/members" 200 "$STATUS" "$(cat "$TMP_DIR/household_members.json" 2>/dev/null)"
 
@@ -335,7 +375,7 @@ assert_status "GET /api/v1/households/{id}/members" 200 "$STATUS" "$(cat "$TMP_D
 TRANSFER_ITEM_ID="0192e2b5-$(head -c 2 /dev/urandom | xxd -p)-7000-8000-000000000099"
 curl -s -o /dev/null -X POST "$BASE_URL/api/v1/households/$MAIN_HOUSEHOLD/shopping-list/sync" \
   -H "Content-Type: application/json" \
-  -H "X-User-Id: $OLEG_USER" \
+  -H "Authorization: Bearer $OLEG_TOKEN" \
   -d "{
     \"lastSyncTimestamp\": \"$(date -u +"%Y-%m-%dT%H:%M:%SZ")\",
     \"clientChanges\": [
@@ -353,7 +393,7 @@ curl -s -o /dev/null -X POST "$BASE_URL/api/v1/households/$MAIN_HOUSEHOLD/shoppi
 STATUS=$(curl -s -o "$TMP_DIR/shop_transfer.json" -w "%{http_code}" \
   -X POST "$BASE_URL/api/v1/households/$MAIN_HOUSEHOLD/shopping-list/transfer-to-inventory" \
   -H "Content-Type: application/json" \
-  -H "X-User-Id: $OLEG_USER" \
+  -H "Authorization: Bearer $OLEG_TOKEN" \
   -d "{
     \"items\": [
       {
@@ -393,7 +433,7 @@ echo "--- 3. Negative RFC 9457 Error Contract Suite ---"
 STATUS=$(curl -s -D "$TMP_DIR/err400.headers" -o "$TMP_DIR/err400.json" -w "%{http_code}" \
   -X POST "$BASE_URL/api/v1/inventory/items" \
   -H "Content-Type: application/json" \
-  -H "X-User-Id: $OLEG_USER" \
+  -H "Authorization: Bearer $OLEG_TOKEN" \
   -d "{
     \"householdId\": \"$MAIN_HOUSEHOLD\",
     \"productName\": \"X\",
@@ -405,16 +445,24 @@ STATUS=$(curl -s -D "$TMP_DIR/err400.headers" -o "$TMP_DIR/err400.json" -w "%{ht
 assert_status "400 Validation Problem (negative quantity & invalid location)" 400 "$STATUS" "$(cat "$TMP_DIR/err400.json")"
 assert_problem_json "400 Validation Problem" "VALIDATION_FAILED" "$TMP_DIR/err400.json"
 
-# 403 Forbidden / HOUSEHOLD_ACCESS_DENIED
+# 403 Forbidden / HOUSEHOLD_ACCESS_DENIED (both Oleg -> StrangerHousehold and Stranger -> MainHousehold)
 STATUS=$(curl -s -D "$TMP_DIR/err403.headers" -o "$TMP_DIR/err403.json" -w "%{http_code}" \
-  -H "X-User-Id: $OLEG_USER" \
+  -H "Authorization: Bearer $OLEG_TOKEN" \
   "$BASE_URL/api/v1/inventory/items?householdId=$STRANGER_HOUSEHOLD")
-assert_status "403 Forbidden (cross-tenant household access)" 403 "$STATUS" "$(cat "$TMP_DIR/err403.json")"
+assert_status "403 Forbidden (Oleg -> Stranger household)" 403 "$STATUS" "$(cat "$TMP_DIR/err403.json")"
 assert_problem_json "403 Forbidden" "HOUSEHOLD_ACCESS_DENIED" "$TMP_DIR/err403.json"
+
+if [ -n "$STRANGER_TOKEN" ]; then
+  STATUS=$(curl -s -D "$TMP_DIR/err403_stranger.headers" -o "$TMP_DIR/err403_stranger.json" -w "%{http_code}" \
+    -H "Authorization: Bearer $STRANGER_TOKEN" \
+    "$BASE_URL/api/v1/inventory/items?householdId=$MAIN_HOUSEHOLD")
+  assert_status "403 Forbidden (Stranger -> Main household)" 403 "$STATUS" "$(cat "$TMP_DIR/err403_stranger.json")"
+  assert_problem_json "403 Forbidden (Stranger)" "HOUSEHOLD_ACCESS_DENIED" "$TMP_DIR/err403_stranger.json"
+fi
 
 # 404 Not Found / ITEM_NOT_FOUND
 STATUS=$(curl -s -D "$TMP_DIR/err404.headers" -o "$TMP_DIR/err404.json" -w "%{http_code}" \
-  -H "X-User-Id: $OLEG_USER" \
+  -H "Authorization: Bearer $OLEG_TOKEN" \
   "$BASE_URL/api/v1/inventory/items/00000000-0000-0000-0000-000000000000")
 assert_status "404 Resource Not Found" 404 "$STATUS" "$(cat "$TMP_DIR/err404.json")"
 assert_problem_json "404 Not Found" "ITEM_NOT_FOUND" "$TMP_DIR/err404.json"
@@ -423,7 +471,7 @@ assert_problem_json "404 Not Found" "ITEM_NOT_FOUND" "$TMP_DIR/err404.json"
 STATUS=$(curl -s -D "$TMP_DIR/err409_item.headers" -o "$TMP_DIR/err409_item.json" -w "%{http_code}" \
   -X POST "$BASE_URL/api/v1/inventory/items" \
   -H "Content-Type: application/json" \
-  -H "X-User-Id: $OLEG_USER" \
+  -H "Authorization: Bearer $OLEG_TOKEN" \
   -d "{
     \"householdId\": \"$MAIN_HOUSEHOLD\",
     \"productName\": \"OCC Stale Verification Item\",
@@ -437,14 +485,14 @@ if [ -n "$OCC_ITEM_ID" ]; then
   STATUS=$(curl -s -D "$TMP_DIR/err409.headers" -o "$TMP_DIR/err409.json" -w "%{http_code}" \
     -X PATCH "$BASE_URL/api/v1/inventory/items/$OCC_ITEM_ID" \
     -H "Content-Type: application/json" \
-    -H "X-User-Id: $OLEG_USER" \
+    -H "Authorization: Bearer $OLEG_TOKEN" \
     -H "If-Match: \"W/\\\"99999999\\\"\"" \
     -d '{"quantityDelta": -10, "markOpened": false}')
   assert_status "409 Conflict (stale ETag OCC mismatch)" 409 "$STATUS" "$(cat "$TMP_DIR/err409.json")"
   assert_problem_json "409 Conflict" "CONCURRENT_MODIFICATION" "$TMP_DIR/err409.json"
 
   # Clean up test item
-  curl -s -X DELETE "$BASE_URL/api/v1/inventory/items/$OCC_ITEM_ID" -H "X-User-Id: $OLEG_USER" >/dev/null 2>&1 || true
+  curl -s -X DELETE "$BASE_URL/api/v1/inventory/items/$OCC_ITEM_ID" -H "Authorization: Bearer $OLEG_TOKEN" >/dev/null 2>&1 || true
 fi
 
 # 422 Insufficient Inventory / INSUFFICIENT_INVENTORY (Cook recipe with massive servings)
@@ -452,7 +500,7 @@ SEEDED_RECIPE_ID="0192e2b8-1234-7111-9988-bbccddeeff00"
 STATUS=$(curl -s -D "$TMP_DIR/err422.headers" -o "$TMP_DIR/err422.json" -w "%{http_code}" \
   -X POST "$BASE_URL/api/v1/recipes/$SEEDED_RECIPE_ID/cook" \
   -H "Content-Type: application/json" \
-  -H "X-User-Id: $OLEG_USER" \
+  -H "Authorization: Bearer $OLEG_TOKEN" \
   -d "{
     \"householdId\": \"$MAIN_HOUSEHOLD\",
     \"servings\": 20,
@@ -465,6 +513,7 @@ assert_problem_json "422 Insufficient Inventory" "INSUFFICIENT_INVENTORY" "$TMP_
 RATE_LIMITED=0
 for i in {1..35}; do
   RATE_STATUS=$(curl -s -D "$TMP_DIR/rate.headers" -o "$TMP_DIR/rate.json" -w "%{http_code}" \
+    -H "Authorization: Bearer $OLEG_TOKEN" \
     -H "X-Forwarded-For: 198.51.100.99" \
     "$BASE_URL/api/v1/products/barcode/4820000112233")
   if [ "$RATE_STATUS" -eq 429 ]; then

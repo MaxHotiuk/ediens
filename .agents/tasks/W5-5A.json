@@ -1,0 +1,26 @@
+{
+  "id": "W5-5A",
+  "wave": 5,
+  "title": "Home Dashboard, Auth & Household Experience Redesign",
+  "status": "DONE",
+  "branch": "feat/ediens-overhaul",
+  "dependencies": ["W4-4A", "W4-4B", "W4-4C"],
+  "owned_files": [
+    "src/ediens-web/src/pages/HomePage.tsx",
+    "src/ediens-web/src/features/home/**",
+    "src/ediens-web/src/features/auth/**",
+    "src/ediens-web/src/features/household/**",
+    "src/ediens-web/src/App.tsx"
+  ],
+  "read_only_files": [
+    "src/ediens-web/src/components/layout/**",
+    "src/ediens-web/src/components/ui/**",
+    "src/ediens-web/src/components/viz/**",
+    "src/ediens-web/src/features/recipes/RecipeCard.tsx",
+    "src/ediens-web/src/features/recipes/RecipeFormModal.tsx",
+    "src/ediens-web/src/api/**",
+    "src/ediens-web/src/types/api.ts",
+    "src/ediens-web/src/lib/**"
+  ]
+}
+

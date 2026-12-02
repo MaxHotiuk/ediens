@@ -15,8 +15,42 @@ public class UserConfiguration : IEntityTypeConfiguration<User>
         builder.HasIndex(e => e.Email).IsUnique().HasDatabaseName("uq_users_email");
 
         builder.Property(e => e.PasswordHash).IsRequired();
+        builder.Property(e => e.DisplayName).HasMaxLength(100);
+        builder.Property(e => e.SecurityStamp).HasMaxLength(64).IsRequired();
+        builder.Property(e => e.FailedLoginAttempts).HasDefaultValue(0).IsRequired();
+        builder.Property(e => e.LockoutEndUtc);
+        builder.Property(e => e.LastLoginAt);
         builder.Property(e => e.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
         builder.Property(e => e.UpdatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
+    }
+}
+
+public class RefreshTokenConfiguration : IEntityTypeConfiguration<RefreshToken>
+{
+    public void Configure(EntityTypeBuilder<RefreshToken> builder)
+    {
+        builder.ToTable("refresh_tokens");
+        builder.HasKey(e => e.Id);
+
+        builder.Property(e => e.FamilyId).IsRequired();
+        builder.Property(e => e.TokenHash).HasMaxLength(64).IsRequired();
+        builder.HasIndex(e => e.TokenHash).IsUnique().HasDatabaseName("uq_refresh_tokens_token_hash");
+
+        builder.Property(e => e.ExpiresAt).IsRequired();
+        builder.Property(e => e.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
+        builder.Property(e => e.CreatedByIp).HasMaxLength(45);
+        builder.Property(e => e.UserAgent).HasMaxLength(512);
+        builder.Property(e => e.RevokedAt);
+        builder.Property(e => e.RevokedReason).HasMaxLength(64);
+        builder.Property(e => e.ReplacedByTokenHash).HasMaxLength(64);
+
+        builder.HasOne(e => e.User)
+            .WithMany(u => u.RefreshTokens)
+            .HasForeignKey(e => e.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasIndex(e => new { e.UserId, e.FamilyId }).HasDatabaseName("idx_refresh_tokens_user_family");
+        builder.HasIndex(e => e.ExpiresAt).HasDatabaseName("idx_refresh_tokens_expires");
     }
 }
 
@@ -40,7 +74,8 @@ public class HouseholdMemberConfiguration : IEntityTypeConfiguration<HouseholdMe
 {
     public void Configure(EntityTypeBuilder<HouseholdMember> builder)
     {
-        builder.ToTable("household_members");
+        builder.ToTable("household_members", t =>
+            t.HasCheckConstraint("chk_household_members_role", "\"Role\" IN ('Owner', 'Member', 'Guest')"));
         builder.HasKey(e => new { e.HouseholdId, e.UserId });
 
         builder.Property(e => e.Role).HasMaxLength(20).IsRequired();
@@ -89,7 +124,12 @@ public class InventoryItemConfiguration : IEntityTypeConfiguration<InventoryItem
 {
     public void Configure(EntityTypeBuilder<InventoryItem> builder)
     {
-        builder.ToTable("inventory_items");
+        builder.ToTable("inventory_items", t =>
+        {
+            t.HasCheckConstraint("chk_inventory_items_quantity", "\"Quantity\" >= 0");
+            t.HasCheckConstraint("chk_inventory_items_location", "\"Location\" IN ('Fridge', 'Freezer', 'Pantry')");
+            t.HasCheckConstraint("chk_inventory_items_unit", "\"Unit\" IN ('g', 'ml', 'pcs')");
+        });
         builder.HasKey(e => e.Id);
 
         builder.Property(e => e.Location).HasMaxLength(20).IsRequired();
@@ -159,7 +199,7 @@ public class MealLogConfiguration : IEntityTypeConfiguration<MealLog>
         builder.Property(e => e.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
         builder.Property(e => e.LoggedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
 
-        builder.HasIndex(e => e.IdempotencyKey)
+        builder.HasIndex(e => new { e.UserId, e.IdempotencyKey })
             .IsUnique()
             .HasFilter("\"IdempotencyKey\" IS NOT NULL")
             .HasDatabaseName("uq_meal_logs_idempotency");
@@ -261,6 +301,7 @@ public class ShoppingListItemConfiguration : IEntityTypeConfiguration<ShoppingLi
 
         builder.Property(e => e.ProductName).HasMaxLength(255).IsRequired();
         builder.Property(e => e.Quantity).HasPrecision(10, 2).IsRequired();
+        builder.Property(e => e.PlannedQuantity).HasPrecision(10, 2).HasDefaultValue(0m).IsRequired();
         builder.Property(e => e.Unit).HasMaxLength(10).IsRequired();
         builder.Property(e => e.Version).HasDefaultValue(1);
         builder.Property(e => e.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");

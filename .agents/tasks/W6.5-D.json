@@ -1,0 +1,27 @@
+{
+  "id": "W6.5-D",
+  "wave": 6.5,
+  "title": "Frontend ErrorHandler, RateLimitBanner, Household, Macros, Inventory & Shopping Fixes",
+  "status": "IN_PROGRESS",
+  "branch": "feat/ediens-overhaul",
+  "dependencies": [],
+  "owned_files": [
+    "src/ediens-web/src/api/errorHandler.ts",
+    "src/ediens-web/src/components/ui/RateLimitBanner.tsx",
+    "src/ediens-web/src/components/ui/ConflictResolutionModal.tsx",
+    "src/ediens-web/src/features/household/HouseholdModal.tsx",
+    "src/ediens-web/src/features/macros/MealLogForm.tsx",
+    "src/ediens-web/src/features/macros/EditTargetsModal.tsx",
+    "src/ediens-web/src/features/macros/MealHistoryList.tsx",
+    "src/ediens-web/src/features/macros/MacroTrackerView.tsx",
+    "src/ediens-web/src/features/inventory/AddInventoryModal.tsx",
+    "src/ediens-web/src/features/inventory/InventoryDashboard.tsx",
+    "src/ediens-web/src/features/shopping/ShoppingListView.tsx"
+  ],
+  "read_only_files": [
+    ".agents/reports/wave6-qa-integration.md",
+    ".agents/reports/wave6-qa-design.md",
+    "src/ediens-web/src/types/api.ts",
+    "src/ediens-web/src/api/client.ts"
+  ]
+}

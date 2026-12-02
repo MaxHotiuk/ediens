@@ -1,0 +1,32 @@
+{
+  "id": "W6.5-C",
+  "wave": 6.5,
+  "title": "Frontend Layout, Viz, Auth & Home/Recipe Polish Fixes",
+  "status": "IN_PROGRESS",
+  "branch": "feat/ediens-overhaul",
+  "dependencies": [],
+  "owned_files": [
+    "src/ediens-web/src/components/layout/AppShell.tsx",
+    "src/ediens-web/src/components/viz/MiniMacroRingTile.tsx",
+    "src/ediens-web/src/components/viz/CompactItemRow.tsx",
+    "src/ediens-web/src/components/ui/MacroRing.tsx",
+    "src/ediens-web/src/components/ui/index.ts",
+    "src/ediens-web/src/features/auth/AuthContext.tsx",
+    "src/ediens-web/src/features/auth/AuthPage.tsx",
+    "src/ediens-web/src/App.tsx",
+    "src/ediens-web/src/pages/HomePage.tsx",
+    "src/ediens-web/src/features/home/useHomeDashboard.ts",
+    "src/ediens-web/src/features/home/ExpiringSpotlightCard.tsx",
+    "src/ediens-web/src/features/home/PlannedMealsStrip.tsx",
+    "src/ediens-web/src/features/recipes/RecipeHero.tsx",
+    "src/ediens-web/src/features/recipes/RecipeCard.tsx",
+    "src/ediens-web/src/features/recipes/RecipeIngredientsSection.tsx",
+    "src/ediens-web/src/pages/RecipeDetailPage.tsx"
+  ],
+  "read_only_files": [
+    ".agents/reports/wave6-qa-design.md",
+    ".agents/reports/wave6-qa-integration.md",
+    "src/ediens-web/src/types/api.ts",
+    "src/ediens-web/src/api/**"
+  ]
+}

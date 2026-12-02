@@ -29,6 +29,125 @@ security:
 
 paths:
   # ---------------------------------------------------------------------------
+  # 0. /auth/* — Автентифікація, JWT та Refresh Token Rotation
+  # ---------------------------------------------------------------------------
+  /auth/register:
+    post:
+      operationId: registerUser
+      summary: Реєстрація нового користувача
+      tags:
+        - Auth
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '201':
+          description: Користувача успішно зареєстровано; встановлено HttpOnly cookie ediens_refresh_token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          $ref: '#/components/responses/400ValidationError'
+        '409':
+          description: Email уже зареєстрований (EMAIL_ALREADY_EXISTS).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/BaseProblemDetails'
+        '429':
+          $ref: '#/components/responses/429RateLimitExceeded'
+
+  /auth/login:
+    post:
+      operationId: loginUser
+      summary: Вхід у систему за email та паролем
+      tags:
+        - Auth
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Успішна автентифікація; повертає accessToken та встановлює HttpOnly cookie ediens_refresh_token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          $ref: '#/components/responses/400ValidationError'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '429':
+          $ref: '#/components/responses/429RateLimitExceeded'
+
+  /auth/refresh:
+    post:
+      operationId: refreshAuthSession
+      summary: Оновлення accessToken через HttpOnly refresh cookie (RTR)
+      tags:
+        - Auth
+      security: []
+      responses:
+        '200':
+          description: Токен успішно ротовано.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '429':
+          $ref: '#/components/responses/429RateLimitExceeded'
+
+  /auth/logout:
+    post:
+      operationId: logoutUser
+      summary: Завершення поточної сесії та відкликання refresh-токена
+      tags:
+        - Auth
+      security: []
+      responses:
+        '204':
+          description: Сесію завершено, cookie очищено.
+
+  /auth/logout-all:
+    post:
+      operationId: logoutAllSessions
+      summary: Завершити всі активні сесії користувача
+      tags:
+        - Auth
+      responses:
+        '204':
+          description: Усі refresh-токени та активні JWT відкликано.
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+
+  /auth/me:
+    get:
+      operationId: getCurrentUserProfile
+      summary: Отримати профіль поточного користувача та список домогосподарств
+      tags:
+        - Auth
+      responses:
+        '200':
+          description: Профіль автентифікованого користувача.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthMeResponse'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+
+  # ---------------------------------------------------------------------------
   # 1. POST /inventory/items — Додавання нової партії продукту (FR-01, FEFO)
   # ---------------------------------------------------------------------------
   /inventory/items:
@@ -180,9 +299,36 @@ paths:
           $ref: '#/components/responses/403HouseholdAccessDenied'
 
   # ---------------------------------------------------------------------------
-  # 3. PATCH /inventory/items/{id} — Оновлення або споживання частини партії
+  # 3. GET / PATCH / DELETE /inventory/items/{id}
   # ---------------------------------------------------------------------------
   /inventory/items/{id}:
+    get:
+      operationId: getInventoryItemById
+      summary: Отримати деталі конкретної партії інвентарю
+      tags:
+        - Inventory
+      parameters:
+        - $ref: '#/components/parameters/InventoryItemIdPath'
+      responses:
+        '200':
+          description: Деталі партії інвентарю з актуальним ETag.
+          headers:
+            ETag:
+              description: Слабкий ETag версії запису.
+              schema:
+                type: string
+                example: 'W/"10423"'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryItemResponse'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          $ref: '#/components/responses/403HouseholdAccessDenied'
+        '404':
+          $ref: '#/components/responses/404ItemNotFound'
+
     patch:
       operationId: updateInventoryItemQuantity
       summary: Змінити кількість або списати частину партії (з перевіркою If-Match)
@@ -250,7 +396,13 @@ paths:
         '409':
           $ref: '#/components/responses/409ConcurrentModification'
         '422':
-          $ref: '#/components/responses/422InsufficientInventory'
+          description: Недостатній залишок у партії або конфлікт Idempotency-Key.
+          content:
+            application/problem+json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/InventoryInsufficientStockProblemDetails'
+                  - $ref: '#/components/schemas/IdempotencyConflictProblemDetails'
 
     # -------------------------------------------------------------------------
     # 4. DELETE /inventory/items/{id} — Видалення партії продукту
@@ -545,6 +697,13 @@ paths:
             minimum: 1
             maximum: 50
             default: 10
+        - name: expiringOnly
+          in: query
+          required: false
+          description: Повертати лише рецепти з інгредієнтами, термін придатності яких збігає.
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: Список рекомендованих страв з розрахованим скорингом та статусом інгредієнтів.
@@ -561,7 +720,7 @@ paths:
                     recommendations:
                       - recipeId: 0192e2b8-1234-7111-9988-bbccddeeff00
                         title: "Куряче філе з гречкою та шпинатом"
-                        description: "Високобілкова вечеря зі свіжим шпинатом та філе."
+                        instructions: "Обсмажте куряче філе, відваріть гречку та додайте свіжий шпинат."
                         prepTimeMinutes: 25
                         calories: 520.0
                         protein: 58.0
@@ -571,6 +730,8 @@ paths:
                         expiringIngredientsCount: 2
                         missingIngredientsCount: 0
                         canCookImmediately: true
+                        macroBudgetFitScore: 85.0
+                        ingredients: []
         '400':
           $ref: '#/components/responses/400ValidationError'
         '401':
@@ -656,8 +817,334 @@ paths:
           $ref: '#/components/responses/422InsufficientInventory'
 
   # ---------------------------------------------------------------------------
-  # 9. GET /products/search & /products/barcode/{code} — Пошук товарів (FR-03, QOL-03)
+  # 8b. Recipe CRUD & Planned Recipes (/recipes, /recipes/{id}, /households/{id}/planned-recipes)
   # ---------------------------------------------------------------------------
+  /recipes:
+    get:
+      operationId: listRecipes
+      summary: Отримати список доступних рецептів (глобальні + домогосподарства)
+      tags:
+        - Recipes
+      parameters:
+        - name: householdId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: search
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Список рецептів.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RecipeSummaryDto'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          $ref: '#/components/responses/403HouseholdAccessDenied'
+
+    post:
+      operationId: createRecipe
+      summary: Створити новий рецепт домогосподарства
+      tags:
+        - Recipes
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateOrUpdateRecipeRequest'
+      responses:
+        '201':
+          description: Рецепт успішно створено.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecipeSummaryDto'
+        '400':
+          $ref: '#/components/responses/400ValidationError'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          $ref: '#/components/responses/403HouseholdAccessDenied'
+
+  /recipes/{id}:
+    get:
+      operationId: getRecipeById
+      summary: Отримати деталі рецепта за ідентифікатором
+      tags:
+        - Recipes
+      parameters:
+        - $ref: '#/components/parameters/RecipeIdPath'
+        - name: householdId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Деталі рецепта.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecipeSummaryDto'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          $ref: '#/components/responses/403HouseholdAccessDenied'
+        '404':
+          $ref: '#/components/responses/404ItemNotFound'
+
+    put:
+      operationId: updateRecipe
+      summary: Оновити рецепт домогосподарства (глобальні рецепти доступні лише для читання)
+      tags:
+        - Recipes
+      parameters:
+        - $ref: '#/components/parameters/RecipeIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateOrUpdateRecipeRequest'
+      responses:
+        '200':
+          description: Рецепт оновлено.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecipeSummaryDto'
+        '400':
+          $ref: '#/components/responses/400ValidationError'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          $ref: '#/components/responses/403HouseholdAccessDenied'
+        '404':
+          $ref: '#/components/responses/404ItemNotFound'
+
+    delete:
+      operationId: deleteRecipe
+      summary: Видалити рецепт домогосподарства (глобальні рецепти доступні лише для читання)
+      tags:
+        - Recipes
+      parameters:
+        - $ref: '#/components/parameters/RecipeIdPath'
+      responses:
+        '204':
+          description: Рецепт видалено.
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          $ref: '#/components/responses/403HouseholdAccessDenied'
+        '404':
+          $ref: '#/components/responses/404ItemNotFound'
+
+  /households/{id}/planned-recipes:
+    get:
+      operationId: listPlannedRecipes
+      summary: Отримати заплановані рецепти домогосподарства
+      tags:
+        - PlannedRecipes
+      parameters:
+        - $ref: '#/components/parameters/HouseholdIdPath'
+      responses:
+        '200':
+          description: Список запланованих рецептів.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PlannedRecipeDto'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          $ref: '#/components/responses/403HouseholdAccessDenied'
+
+    post:
+      operationId: addPlannedRecipe
+      summary: Запланувати рецепт для домогосподарства
+      tags:
+        - PlannedRecipes
+      parameters:
+        - $ref: '#/components/parameters/HouseholdIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePlannedRecipeRequest'
+      responses:
+        '201':
+          description: Рецепт додано до плану.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlannedRecipeDto'
+        '400':
+          $ref: '#/components/responses/400ValidationError'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          $ref: '#/components/responses/403HouseholdAccessDenied'
+        '404':
+          $ref: '#/components/responses/404ItemNotFound'
+
+    delete:
+      operationId: clearPlannedRecipes
+      summary: Очистити всі заплановані рецепти домогосподарства
+      tags:
+        - PlannedRecipes
+      parameters:
+        - $ref: '#/components/parameters/HouseholdIdPath'
+      responses:
+        '204':
+          description: План рецептів очищено.
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          $ref: '#/components/responses/403HouseholdAccessDenied'
+
+  /households/{id}/planned-recipes/{plannedId}:
+    patch:
+      operationId: updatePlannedRecipe
+      summary: Оновити запланований рецепт (кількість порцій, дату або нотатки)
+      tags:
+        - PlannedRecipes
+      parameters:
+        - $ref: '#/components/parameters/HouseholdIdPath'
+        - name: plannedId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdatePlannedRecipeRequest'
+      responses:
+        '200':
+          description: Запланований рецепт оновлено.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlannedRecipeDto'
+        '400':
+          $ref: '#/components/responses/400ValidationError'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          $ref: '#/components/responses/403HouseholdAccessDenied'
+        '404':
+          $ref: '#/components/responses/404ItemNotFound'
+
+    delete:
+      operationId: deletePlannedRecipe
+      summary: Видалити запланований рецепт з плану
+      tags:
+        - PlannedRecipes
+      parameters:
+        - $ref: '#/components/parameters/HouseholdIdPath'
+        - name: plannedId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Запланований рецепт видалено.
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          $ref: '#/components/responses/403HouseholdAccessDenied'
+        '404':
+          $ref: '#/components/responses/404ItemNotFound'
+
+  /households/{id}/planned-recipes/{plannedId}/consume:
+    post:
+      operationId: consumePlannedRecipe
+      summary: Приготувати та спожити запланований рецепт за FEFO
+      tags:
+        - PlannedRecipes
+      parameters:
+        - $ref: '#/components/parameters/HouseholdIdPath'
+        - name: plannedId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConsumePlannedRecipeRequest'
+      responses:
+        '200':
+          description: Запланований рецепт успішно приготовано та списано.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsumePlannedRecipeResponse'
+        '400':
+          $ref: '#/components/responses/400ValidationError'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          $ref: '#/components/responses/403HouseholdAccessDenied'
+        '404':
+          $ref: '#/components/responses/404ItemNotFound'
+        '422':
+          $ref: '#/components/responses/422InsufficientInventory'
+
+  # ---------------------------------------------------------------------------
+  # 9. GET /products/search & POST /products & /products/barcode/{code}
+  # ---------------------------------------------------------------------------
+  /products:
+    post:
+      operationId: createProduct
+      summary: Створити новий продукт у каталозі
+      tags:
+        - Products
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateProductRequest'
+      responses:
+        '201':
+          description: Продукт створено.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductDto'
+        '400':
+          $ref: '#/components/responses/400ValidationError'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '409':
+          description: Продукт із такою назвою або штрих-кодом вже існує.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/BaseProblemDetails'
   /products/search:
     get:
       operationId: searchProducts
@@ -835,6 +1322,178 @@ paths:
         '401':
           $ref: '#/components/responses/401Unauthorized'
 
+    post:
+      operationId: createHousehold
+      summary: Створити нове домогосподарство (поточний користувач стає Owner)
+      tags:
+        - Households
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateHouseholdRequest'
+      responses:
+        '201':
+          description: Домогосподарство створено.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HouseholdSummaryResponse'
+        '400':
+          $ref: '#/components/responses/400ValidationError'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+
+  /households/{id}:
+    get:
+      operationId: getHouseholdById
+      summary: Отримати деталі конкретного домогосподарства
+      tags:
+        - Households
+      parameters:
+        - $ref: '#/components/parameters/HouseholdIdPath'
+      responses:
+        '200':
+          description: Деталі домогосподарства.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HouseholdSummaryResponse'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          $ref: '#/components/responses/403HouseholdAccessDenied'
+        '404':
+          $ref: '#/components/responses/404ItemNotFound'
+
+    patch:
+      operationId: updateHousehold
+      summary: Оновити назву домогосподарства (лише Owner)
+      tags:
+        - Households
+      parameters:
+        - $ref: '#/components/parameters/HouseholdIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateHouseholdRequest'
+      responses:
+        '200':
+          description: Домогосподарство оновлено.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HouseholdSummaryResponse'
+        '400':
+          $ref: '#/components/responses/400ValidationError'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          $ref: '#/components/responses/403HouseholdAccessDenied'
+        '404':
+          $ref: '#/components/responses/404ItemNotFound'
+
+    delete:
+      operationId: deleteHousehold
+      summary: Видалити домогосподарство (лише Owner)
+      tags:
+        - Households
+      parameters:
+        - $ref: '#/components/parameters/HouseholdIdPath'
+      responses:
+        '204':
+          description: Домогосподарство видалено.
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          $ref: '#/components/responses/403HouseholdAccessDenied'
+        '404':
+          $ref: '#/components/responses/404ItemNotFound'
+
+  /households/{id}/invite-code/regenerate:
+    post:
+      operationId: regenerateHouseholdInviteCode
+      summary: Перегенерувати код запрошення домогосподарства (лише Owner)
+      tags:
+        - Households
+      parameters:
+        - $ref: '#/components/parameters/HouseholdIdPath'
+      responses:
+        '200':
+          description: Новий код запрошення згенеровано.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HouseholdSummaryResponse'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          $ref: '#/components/responses/403HouseholdAccessDenied'
+        '404':
+          $ref: '#/components/responses/404ItemNotFound'
+
+  /households/{id}/members/{memberUserId}:
+    patch:
+      operationId: updateHouseholdMemberRole
+      summary: Змінити роль учасника домогосподарства (лише Owner)
+      tags:
+        - Households
+      parameters:
+        - $ref: '#/components/parameters/HouseholdIdPath'
+        - name: memberUserId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateHouseholdMemberRoleRequest'
+      responses:
+        '200':
+          description: Роль учасника оновлено.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HouseholdMemberResponse'
+        '400':
+          $ref: '#/components/responses/400ValidationError'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          $ref: '#/components/responses/403HouseholdAccessDenied'
+        '404':
+          $ref: '#/components/responses/404ItemNotFound'
+
+    delete:
+      operationId: removeHouseholdMember
+      summary: Видалити учасника або вийти з домогосподарства
+      tags:
+        - Households
+      parameters:
+        - $ref: '#/components/parameters/HouseholdIdPath'
+        - name: memberUserId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Учасника видалено.
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          $ref: '#/components/responses/403HouseholdAccessDenied'
+        '404':
+          $ref: '#/components/responses/404ItemNotFound'
+
   /households/join:
     post:
       operationId: joinHousehold
@@ -903,6 +1562,80 @@ paths:
       responses:
         '200':
           description: Список покупок успішно отримано.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShoppingListSyncResponse'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          $ref: '#/components/responses/403HouseholdAccessDenied'
+
+  /households/{id}/shopping-list/items:
+    post:
+      operationId: addShoppingListItem
+      summary: Додати або доповнити товар у списку покупок домогосподарства
+      tags:
+        - ShoppingList
+      parameters:
+        - $ref: '#/components/parameters/HouseholdIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddShoppingListItemRequest'
+      responses:
+        '201':
+          description: Товар додано до списку покупок.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShoppingListItemResponse'
+        '200':
+          description: Кількість існуючого товару оновлено.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShoppingListItemResponse'
+        '400':
+          $ref: '#/components/responses/400ValidationError'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          $ref: '#/components/responses/403HouseholdAccessDenied'
+
+  /households/{id}/shopping-list/smart:
+    get:
+      operationId: getSmartShoppingList
+      summary: Отримати розумний список покупок із дефіцитом запланованих рецептів
+      tags:
+        - ShoppingList
+      parameters:
+        - $ref: '#/components/parameters/HouseholdIdPath'
+      responses:
+        '200':
+          description: Зведений список покупок.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SmartShoppingListResponse'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          $ref: '#/components/responses/403HouseholdAccessDenied'
+
+  /households/{id}/shopping-list/sync-from-planned:
+    post:
+      operationId: syncShoppingListFromPlanned
+      summary: Автоматично синхронізувати дефіцит запланованих рецептів у список покупок
+      tags:
+        - ShoppingList
+      parameters:
+        - $ref: '#/components/parameters/HouseholdIdPath'
+      responses:
+        '200':
+          description: Список покупок синхронізовано із запланованими рецептами.
           content:
             application/json:
               schema:
@@ -1311,9 +2044,9 @@ components:
                 timestamp: "2026-10-31T08:07:00.120Z"
                 extensions:
                   retryAfterSeconds: 30
-                  limit: 60
+                  limit: 30
                   windowSeconds: 60
-                  rateLimitScope: "BarcodeLookupPerUser"
+                  rateLimitScope: "barcode"
 
     503ExternalServiceUnavailable:
       description: Зовнішній каталог (Open Food Facts) тимчасово недоступний (Circuit Breaker OPEN).
@@ -1434,13 +2167,22 @@ components:
 
     UpdateInventoryItemQuantityRequest:
       type: object
-      required:
-        - quantityDelta
       properties:
         quantityDelta:
           type: number
+          nullable: true
           description: Зміна залишку (від'ємне число для списання, додатне для поповнення).
           example: -400.0
+        quantity:
+          type: number
+          nullable: true
+          description: Нове абсолютне значення кількості партії.
+        location:
+          $ref: '#/components/schemas/StorageLocation'
+        expiresAt:
+          type: string
+          format: date-time
+          nullable: true
         markOpened:
           type: boolean
           default: false
@@ -1978,13 +2720,256 @@ components:
           example: 62.0
 
     # -------------------------------------------------------------------------
-    # Recipe Recommendations & 1-Click Cook Schemas
+    # Recipe Recommendations, CRUD, Planned & 1-Click Cook Schemas
     # -------------------------------------------------------------------------
+    RecipeIngredientDto:
+      type: object
+      required:
+        - productId
+        - productName
+        - quantity
+        - unit
+        - isAvailable
+      properties:
+        productId:
+          type: string
+          format: uuid
+        productName:
+          type: string
+        quantity:
+          type: number
+        unit:
+          $ref: '#/components/schemas/MeasurementUnit'
+        isAvailable:
+          type: boolean
+        availableQuantity:
+          type: number
+        isOptional:
+          type: boolean
+
+    RecipeIngredientRequest:
+      type: object
+      required:
+        - productName
+        - quantity
+        - unit
+      properties:
+        productId:
+          type: string
+          format: uuid
+          nullable: true
+        productName:
+          type: string
+        quantity:
+          type: number
+          exclusiveMinimum: 0
+        unit:
+          $ref: '#/components/schemas/MeasurementUnit'
+        isOptional:
+          type: boolean
+          default: false
+
+    CreateOrUpdateRecipeRequest:
+      type: object
+      required:
+        - title
+      properties:
+        householdId:
+          type: string
+          format: uuid
+          nullable: true
+        title:
+          type: string
+          maxLength: 255
+        instructions:
+          type: string
+          nullable: true
+        prepTimeMinutes:
+          type: integer
+          nullable: true
+        ingredients:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecipeIngredientRequest'
+
+    RecipeSummaryDto:
+      type: object
+      required:
+        - id
+        - title
+        - instructions
+        - prepTimeMinutes
+        - calories
+        - protein
+        - fat
+        - carbs
+        - ingredients
+      properties:
+        id:
+          type: string
+          format: uuid
+        householdId:
+          type: string
+          format: uuid
+          nullable: true
+        title:
+          type: string
+        instructions:
+          type: string
+        prepTimeMinutes:
+          type: integer
+        calories:
+          type: number
+        protein:
+          type: number
+        fat:
+          type: number
+        carbs:
+          type: number
+        totalCalories:
+          type: number
+        totalProtein:
+          type: number
+        totalFat:
+          type: number
+        totalCarbs:
+          type: number
+        expiringIngredientsCount:
+          type: integer
+        ingredients:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecipeIngredientDto'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreatePlannedRecipeRequest:
+      type: object
+      required:
+        - recipeId
+      properties:
+        recipeId:
+          type: string
+          format: uuid
+        servings:
+          type: integer
+          minimum: 1
+          default: 1
+        plannedDate:
+          type: string
+          format: date-time
+          nullable: true
+        notes:
+          type: string
+          nullable: true
+
+    UpdatePlannedRecipeRequest:
+      type: object
+      properties:
+        servings:
+          type: integer
+          minimum: 1
+          nullable: true
+        plannedDate:
+          type: string
+          format: date-time
+          nullable: true
+        notes:
+          type: string
+          nullable: true
+
+    PlannedRecipeDto:
+      type: object
+      required:
+        - id
+        - householdId
+        - recipeId
+        - recipeTitle
+        - servings
+        - ingredients
+      properties:
+        id:
+          type: string
+          format: uuid
+        householdId:
+          type: string
+          format: uuid
+        recipeId:
+          type: string
+          format: uuid
+        recipeTitle:
+          type: string
+        prepTimeMinutes:
+          type: integer
+        calories:
+          type: number
+        protein:
+          type: number
+        fat:
+          type: number
+        carbs:
+          type: number
+        servings:
+          type: integer
+        plannedDate:
+          type: string
+          format: date-time
+          nullable: true
+        notes:
+          type: string
+          nullable: true
+        ingredients:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecipeIngredientDto'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    ConsumePlannedRecipeRequest:
+      type: object
+      properties:
+        servings:
+          type: integer
+          minimum: 1
+          nullable: true
+        mealType:
+          $ref: '#/components/schemas/MealType'
+
+    ConsumePlannedRecipeResponse:
+      type: object
+      required:
+        - recipeId
+        - servingsConsumed
+        - remainingPlannedServings
+        - mealType
+        - loggedMacros
+      properties:
+        recipeId:
+          type: string
+          format: uuid
+        servingsConsumed:
+          type: integer
+        remainingPlannedServings:
+          type: integer
+        mealType:
+          $ref: '#/components/schemas/MealType'
+        loggedMacros:
+          $ref: '#/components/schemas/MacroBudgetValues'
+
     RecipeRecommendationItem:
       type: object
       required:
         - recipeId
         - title
+        - instructions
         - prepTimeMinutes
         - calories
         - protein
@@ -1994,7 +2979,11 @@ components:
         - expiringIngredientsCount
         - missingIngredientsCount
         - canCookImmediately
+        - ingredients
       properties:
+        id:
+          type: string
+          format: uuid
         recipeId:
           type: string
           format: uuid
@@ -2002,9 +2991,9 @@ components:
         title:
           type: string
           example: "Куряче філе з гречкою та шпинатом"
-        description:
+        instructions:
           type: string
-          example: "Високобілкова вечеря зі свіжим шпинатом та філе."
+          example: "Обсмажте куряче філе, відваріть гречку та додайте свіжий шпинат."
         prepTimeMinutes:
           type: integer
           example: 25
@@ -2020,10 +3009,22 @@ components:
         carbs:
           type: number
           example: 48.0
+        totalCalories:
+          type: number
+        totalProtein:
+          type: number
+        totalFat:
+          type: number
+        totalCarbs:
+          type: number
         matchScore:
           type: number
           description: Розрахований скоринг відповідності (0–100).
           example: 94.5
+        expiringStockMatchScore:
+          type: number
+        macroBudgetFitScore:
+          type: number
         expiringIngredientsCount:
           type: integer
           description: Кількість інгредієнтів з терміном придатності < 72h.
@@ -2035,6 +3036,10 @@ components:
         canCookImmediately:
           type: boolean
           example: true
+        ingredients:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecipeIngredientDto'
 
     RecipeRecommendationListResponse:
       type: object
@@ -2109,6 +3114,7 @@ components:
         - servingsCooked
         - deductedBatches
         - loggedMacros
+        - mealType
       properties:
         recipeId:
           type: string
@@ -2127,10 +3133,74 @@ components:
             $ref: '#/components/schemas/CookedBatchDeduction'
         loggedMacros:
           $ref: '#/components/schemas/MacroBudgetValues'
+        mealType:
+          $ref: '#/components/schemas/MealType'
 
     # -------------------------------------------------------------------------
-    # Product Barcode Schemas
+    # Product Barcode & Catalog Schemas
     # -------------------------------------------------------------------------
+    CreateProductRequest:
+      type: object
+      required:
+        - name
+        - caloriesPer100g
+        - proteinPer100g
+        - fatPer100g
+        - carbsPer100g
+      properties:
+        name:
+          type: string
+          maxLength: 255
+        caloriesPer100g:
+          type: number
+          minimum: 0
+        proteinPer100g:
+          type: number
+          minimum: 0
+        fatPer100g:
+          type: number
+          minimum: 0
+        carbsPer100g:
+          type: number
+          minimum: 0
+        barcode:
+          type: string
+          nullable: true
+          pattern: '^\d{8,13}$'
+        brand:
+          type: string
+          nullable: true
+
+    ProductDto:
+      type: object
+      required:
+        - id
+        - name
+        - caloriesPer100g
+        - proteinPer100g
+        - fatPer100g
+        - carbsPer100g
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        caloriesPer100g:
+          type: number
+        proteinPer100g:
+          type: number
+        fatPer100g:
+          type: number
+        carbsPer100g:
+          type: number
+        barcode:
+          type: string
+          nullable: true
+        brand:
+          type: string
+          nullable: true
+
     ProductBarcodeDetailsResponse:
       type: object
       required:
@@ -2143,6 +3213,10 @@ components:
         - dataSource
         - isCached
       properties:
+        id:
+          type: string
+          format: uuid
+          nullable: true
         barcode:
           type: string
           example: "4820000112233"
@@ -2226,6 +3300,7 @@ components:
       type: object
       required:
         - id
+        - householdId
         - productName
         - quantity
         - unit
@@ -2236,6 +3311,10 @@ components:
           type: string
           format: uuid
           example: 0192e2bd-1100-7432-8000-001122334455
+        householdId:
+          type: string
+          format: uuid
+          example: 0192e2b0-8812-7001-9011-aa9988776655
         productName:
           type: string
           example: "Вівсяні пластівці"
@@ -2243,14 +3322,214 @@ components:
           type: number
           example: 1.0
         unit:
-          $ref: '#/components/schemas/MeasurementUnit'
+          type: string
+          enum: [g, ml, pcs, kg, l]
+          example: pcs
         isPurchased:
           type: boolean
           example: true
+        addedByUserId:
+          type: string
+          format: uuid
+          nullable: true
+        addedByName:
+          type: string
+          nullable: true
         updatedAt:
           type: string
           format: date-time
           example: "2026-10-31T08:42:10Z"
+
+    AddShoppingListItemRequest:
+      type: object
+      required:
+        - productName
+        - quantity
+      properties:
+        productName:
+          type: string
+        quantity:
+          type: number
+          exclusiveMinimum: 0
+        unit:
+          type: string
+          enum: [g, ml, pcs, kg, l]
+          default: pcs
+        productId:
+          type: string
+          format: uuid
+          nullable: true
+
+    SmartShoppingItemDto:
+      type: object
+      required:
+        - productName
+        - unit
+        - plannedRequiredQuantity
+        - inStockQuantity
+        - missingFromPlannedQuantity
+        - manualQuantity
+        - totalToBuyQuantity
+        - source
+        - recipeTitles
+      properties:
+        productId:
+          type: string
+          format: uuid
+          nullable: true
+        productName:
+          type: string
+        unit:
+          type: string
+        plannedRequiredQuantity:
+          type: number
+        inStockQuantity:
+          type: number
+        missingFromPlannedQuantity:
+          type: number
+        manualQuantity:
+          type: number
+        totalToBuyQuantity:
+          type: number
+        source:
+          type: string
+        recipeTitles:
+          type: array
+          items:
+            type: string
+
+    SmartShoppingListResponse:
+      type: object
+      required:
+        - householdId
+        - plannedRecipesCount
+        - items
+        - manualItems
+      properties:
+        householdId:
+          type: string
+          format: uuid
+        plannedRecipesCount:
+          type: integer
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SmartShoppingItemDto'
+        manualItems:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShoppingListItemResponse'
+
+    # -------------------------------------------------------------------------
+    # Auth & Household Management Schemas
+    # -------------------------------------------------------------------------
+    RegisterRequest:
+      type: object
+      required:
+        - email
+        - password
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+        displayName:
+          type: string
+          nullable: true
+        inviteCode:
+          type: string
+          nullable: true
+
+    LoginRequest:
+      type: object
+      required:
+        - email
+        - password
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+
+    AuthUserDto:
+      type: object
+      required:
+        - id
+        - email
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        displayName:
+          type: string
+          nullable: true
+
+    AuthResponse:
+      type: object
+      required:
+        - accessToken
+        - expiresAt
+        - user
+        - households
+      properties:
+        accessToken:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
+        user:
+          $ref: '#/components/schemas/AuthUserDto'
+        households:
+          type: array
+          items:
+            $ref: '#/components/schemas/HouseholdSummaryResponse'
+
+    AuthMeResponse:
+      type: object
+      required:
+        - user
+        - households
+      properties:
+        user:
+          $ref: '#/components/schemas/AuthUserDto'
+        households:
+          type: array
+          items:
+            $ref: '#/components/schemas/HouseholdSummaryResponse'
+
+    CreateHouseholdRequest:
+      type: object
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          maxLength: 150
+
+    UpdateHouseholdRequest:
+      type: object
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          maxLength: 150
+
+    UpdateHouseholdMemberRoleRequest:
+      type: object
+      required:
+        - role
+      properties:
+        role:
+          type: string
+          enum: [Owner, Member, Guest]
 
     ShoppingListSyncResponse:
       type: object
@@ -2524,6 +3803,25 @@ components:
                   items:
                     $ref: '#/components/schemas/MissingIngredientDetail'
 
+    InventoryInsufficientStockProblemDetails:
+      allOf:
+        - $ref: '#/components/schemas/BaseProblemDetails'
+        - type: object
+          properties:
+            extensions:
+              type: object
+              required:
+                - currentQuantity
+                - requestedDeduction
+                - unit
+              properties:
+                currentQuantity:
+                  type: number
+                requestedDeduction:
+                  type: number
+                unit:
+                  $ref: '#/components/schemas/MeasurementUnit'
+
     RateLimitExceededProblemDetails:
       allOf:
         - $ref: '#/components/schemas/BaseProblemDetails'
@@ -2542,13 +3840,13 @@ components:
                   example: 30
                 limit:
                   type: integer
-                  example: 60
+                  example: 30
                 windowSeconds:
                   type: integer
                   example: 60
                 rateLimitScope:
                   type: string
-                  example: "BarcodeLookupPerUser"
+                  example: "barcode"
 
     ExternalServiceUnavailableProblemDetails:
       allOf:

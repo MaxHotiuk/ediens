@@ -1,0 +1,19 @@
+{
+  "id": "W4-4A",
+  "wave": 4,
+  "title": "Design Tokens, Theme Engine & App Shell",
+  "status": "DONE",
+  "branch": "feat/ediens-overhaul",
+  "dependencies": ["W3-3A", "W3-3B", "W3-3C", "W3-3D"],
+  "owned_files": [
+    "src/ediens-web/index.html",
+    "src/ediens-web/tailwind.config.js",
+    "src/ediens-web/src/index.css",
+    "src/ediens-web/src/components/layout/**"
+  ],
+  "read_only_files": [
+    "src/ediens-web/src/App.tsx",
+    "src/ediens-web/src/types/api.ts",
+    "src/ediens-web/src/features/auth/AuthContext.tsx"
+  ]
+}

@@ -1,8 +1,10 @@
 using System.Text.Json;
+using Ediens.Api.Common.Domain;
 using Ediens.Api.Common.Errors;
 using Ediens.Api.Data;
 using Ediens.Api.Entities;
 using Ediens.Api.Features.Common;
+using Ediens.Api.Features.ShoppingList;
 using Ediens.Api.Middleware;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -13,6 +15,17 @@ namespace Ediens.Api.Features.Inventory;
 
 public static class InventoryEndpoints
 {
+    private const decimal MaxQuantity = 100000m;
+    private const int MaxProductNameLength = 255;
+
+    private static readonly HashSet<string> AllowedDeleteReasons = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "SPOILED",
+        "CONSUMED_UNTRACKED",
+        "ENTERED_IN_ERROR",
+        "MANUAL"
+    };
+
     public static IEndpointRouteBuilder MapInventoryEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var group = endpoints.MapGroup("/api/v1/inventory/items")
@@ -27,101 +40,125 @@ public static class InventoryEndpoints
         {
             var userId = UserContext.GetCurrentUserId(context);
 
-            // Валідація полів
-            if (request.Quantity <= 0 ||
-                string.IsNullOrWhiteSpace(request.ProductName) ||
-                request.ProductName.Trim().Length < 2)
+            var errors = ValidateCreateRequest(request, out var normalizedLocation, out var normalizedUnit);
+            if (errors.Count > 0)
             {
-                var errors = new Dictionary<string, string[]>();
-                if (request.Quantity <= 0) errors["quantity"] = new[] { "Quantity must be greater than 0." };
-                if (string.IsNullOrWhiteSpace(request.ProductName) || request.ProductName.Trim().Length < 2)
-                    errors["productName"] = new[] { "ProductName must have at least 2 characters." };
-
                 return EdiensResults.ValidationProblem(context.Request.Path, errors: errors);
             }
 
-            var validLocations = new[] { "Fridge", "Freezer", "Pantry" };
-            if (!validLocations.Contains(request.Location, StringComparer.OrdinalIgnoreCase))
-            {
-                return EdiensResults.ValidationProblem(
-                    context.Request.Path,
-                    errors: new Dictionary<string, string[]>
-                    {
-                        ["location"] = new[] { $"Location '{request.Location}' is invalid. Permitted: Fridge, Freezer, Pantry." }
-                    });
-            }
-
-            var validUnits = new[] { "g", "ml", "pcs" };
-            if (!validUnits.Contains(request.Unit, StringComparer.OrdinalIgnoreCase))
-            {
-                return EdiensResults.ValidationProblem(
-                    context.Request.Path,
-                    errors: new Dictionary<string, string[]>
-                    {
-                        ["unit"] = new[] { $"Unit '{request.Unit}' is invalid. Permitted: 'g', 'ml', 'pcs'." }
-                    });
-            }
-
-            // Перевірка доступу до домогосподарства
-            if (!await HouseholdAccessValidator.IsMemberAsync(db, request.HouseholdId, userId, ct))
+            if (!await HouseholdAccessValidator.CanMutateAsync(db, request.HouseholdId, userId, ct))
             {
                 return EdiensResults.Forbidden(
                     context.Request.Path,
-                    $"The authenticated user is not a registered member of household '{request.HouseholdId}'.",
-                    householdId: request.HouseholdId);
+                    $"The authenticated user does not have permission to modify inventory for household '{request.HouseholdId}'.",
+                    householdId: request.HouseholdId,
+                    requiredRole: HouseholdAccessValidator.RoleMember);
             }
 
-            // Пошук або реєстрація продукту
-            Guid productId;
-            Product? product = null;
+            var cleanName = request.ProductName.Trim();
+            Product? product;
             if (request.ProductId.HasValue)
             {
                 product = await db.Products.FindAsync(new object[] { request.ProductId.Value }, ct);
+                if (product == null)
+                {
+                    return EdiensResults.NotFound(
+                        context.Request.Path,
+                        $"Product '{request.ProductId.Value}' could not be found.",
+                        resourceType: "Product",
+                        resourceId: request.ProductId.Value.ToString());
+                }
             }
-
-            if (product == null)
+            else
             {
                 product = await db.Products.FirstOrDefaultAsync(
-                    p => p.Name.ToLower() == request.ProductName.ToLower(), ct);
-            }
+                    p => p.Name.ToLower() == cleanName.ToLower(), ct);
 
-            if (product == null)
-            {
-                product = new Product
+                if (product == null)
                 {
-                    Id = Guid.NewGuid(),
-                    Name = request.ProductName.Trim(),
-                    CaloriesPer100g = 100m,
-                    ProteinPer100g = 5m,
-                    FatPer100g = 3m,
-                    CarbsPer100g = 15m,
-                    CreatedAt = DateTime.UtcNow,
-                    UpdatedAt = DateTime.UtcNow
-                };
-                db.Products.Add(product);
-                await db.SaveChangesAsync(ct);
+                    product = new Product
+                    {
+                        Id = Guid.NewGuid(),
+                        Name = cleanName,
+                        CaloriesPer100g = 100m,
+                        ProteinPer100g = 5m,
+                        FatPer100g = 3m,
+                        CarbsPer100g = 15m,
+                        CreatedAt = DateTime.UtcNow,
+                        UpdatedAt = DateTime.UtcNow
+                    };
+                    db.Products.Add(product);
+                }
             }
 
-            productId = product.Id;
+            var isRelational = db.Database.IsRelational();
+            var now = DateTime.UtcNow;
 
             var item = new InventoryItem
             {
                 Id = Guid.NewGuid(),
                 HouseholdId = request.HouseholdId,
-                ProductId = productId,
+                ProductId = product.Id,
                 Product = product,
-                Location = request.Location,
+                Location = normalizedLocation,
                 Quantity = request.Quantity,
-                Unit = request.Unit,
+                Unit = normalizedUnit,
                 ExpiresAt = request.ExpiresAt.ToUniversalTime(),
                 OpenedAt = request.OpenedAt?.ToUniversalTime(),
-                Version = 1,
-                CreatedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow
+                CreatedAt = now,
+                UpdatedAt = now
             };
 
-            db.InventoryItems.Add(item);
-            await db.SaveChangesAsync(ct);
+            if (!isRelational)
+            {
+                item.Version = 1;
+            }
+
+            var strategy = db.Database.CreateExecutionStrategy();
+            await strategy.ExecuteAsync(async () =>
+            {
+                await using var tx = isRelational ? await db.Database.BeginTransactionAsync(ct) : null;
+                try
+                {
+                    db.InventoryItems.Add(item);
+                    db.OutboxMessages.Add(new OutboxMessage
+                    {
+                        Id = Guid.NewGuid(),
+                        EventType = "InventoryBatchCreated",
+                        Payload = JsonSerializer.Serialize(new
+                        {
+                            itemId = item.Id,
+                            householdId = item.HouseholdId,
+                            productId = item.ProductId,
+                            productName = product.Name,
+                            location = item.Location,
+                            quantity = item.Quantity,
+                            unit = item.Unit,
+                            expiresAt = item.ExpiresAt,
+                            createdByUserId = userId,
+                            createdAt = now
+                        }),
+                        Status = "PENDING",
+                        CreatedAt = now
+                    });
+
+                    await db.SaveChangesAsync(ct);
+                    await ShoppingListEndpoints.SyncFromPlannedInternalAsync(db, item.HouseholdId, userId, ct);
+
+                    if (tx != null)
+                    {
+                        await tx.CommitAsync(ct);
+                    }
+                }
+                catch
+                {
+                    if (tx != null)
+                    {
+                        await tx.RollbackAsync(ct);
+                    }
+                    throw;
+                }
+            });
 
             var response = ToResponse(item);
             context.Response.Headers.ETag = ETagHelper.Format(item.Version);
@@ -148,16 +185,23 @@ public static class InventoryEndpoints
                 return EdiensResults.Forbidden(
                     context.Request.Path,
                     $"The authenticated user is not a registered member of household '{householdId}'.",
-                    householdId: householdId);
+                    householdId: householdId,
+                    requiredRole: HouseholdAccessValidator.RoleMember);
+            }
+
+            var filterErrors = ValidateListFilters(location, status, out var normalizedLocation, out var normalizedStatus);
+            if (filterErrors.Count > 0)
+            {
+                return EdiensResults.ValidationProblem(context.Request.Path, errors: filterErrors);
             }
 
             var query = db.InventoryItems
                 .Include(i => i.Product)
                 .Where(i => i.HouseholdId == householdId && i.Quantity > 0);
 
-            if (!string.IsNullOrWhiteSpace(location))
+            if (normalizedLocation != null)
             {
-                query = query.Where(i => i.Location == location);
+                query = query.Where(i => i.Location == normalizedLocation);
             }
 
             // Сортування FEFO: найперші за терміном придатності
@@ -168,10 +212,10 @@ public static class InventoryEndpoints
 
             var responses = items.Select(ToResponse).ToList();
 
-            if (!string.IsNullOrWhiteSpace(status))
+            if (normalizedStatus != null)
             {
                 responses = responses
-                    .Where(r => string.Equals(r.FreshnessStatus, status, StringComparison.OrdinalIgnoreCase))
+                    .Where(r => string.Equals(r.FreshnessStatus, normalizedStatus, StringComparison.OrdinalIgnoreCase))
                     .ToList();
             }
 
@@ -207,7 +251,8 @@ public static class InventoryEndpoints
                 return EdiensResults.Forbidden(
                     context.Request.Path,
                     $"The authenticated user is not a registered member of household '{item.HouseholdId}'.",
-                    householdId: item.HouseholdId);
+                    householdId: item.HouseholdId,
+                    requiredRole: HouseholdAccessValidator.RoleMember);
             }
 
             context.Response.Headers.ETag = ETagHelper.Format(item.Version);
@@ -239,12 +284,32 @@ public static class InventoryEndpoints
                     resourceId: id.ToString());
             }
 
-            if (!await HouseholdAccessValidator.IsMemberAsync(db, item.HouseholdId, userId, ct))
+            if (!await HouseholdAccessValidator.CanMutateAsync(db, item.HouseholdId, userId, ct))
             {
                 return EdiensResults.Forbidden(
                     context.Request.Path,
-                    $"The authenticated user is not a registered member of household '{item.HouseholdId}'.",
-                    householdId: item.HouseholdId);
+                    $"The authenticated user does not have permission to modify inventory for household '{item.HouseholdId}'.",
+                    householdId: item.HouseholdId,
+                    requiredRole: HouseholdAccessValidator.RoleMember);
+            }
+
+            // Валідація явних полів перед перевіркою If-Match
+            var patchErrors = new Dictionary<string, string[]>();
+            if (request.Quantity.HasValue && (request.Quantity.Value < 0 || request.Quantity.Value > MaxQuantity))
+            {
+                patchErrors["quantity"] = new[] { $"Quantity must be between 0 and {MaxQuantity}." };
+            }
+
+            string? normalizedLocation = null;
+            if (!string.IsNullOrWhiteSpace(request.Location) &&
+                !UnitHelper.TryNormalizeLocation(request.Location, out normalizedLocation))
+            {
+                patchErrors["location"] = new[] { $"Location '{request.Location}' is invalid. Permitted: Fridge, Freezer, Pantry." };
+            }
+
+            if (patchErrors.Count > 0)
+            {
+                return EdiensResults.ValidationProblem(context.Request.Path, errors: patchErrors);
             }
 
             // Перевірка If-Match для оптимістичного блокування
@@ -267,28 +332,6 @@ public static class InventoryEndpoints
                     lastModifiedAt: item.UpdatedAt);
             }
 
-            // Валідація локації, якщо передано
-            if (!string.IsNullOrWhiteSpace(request.Location))
-            {
-                var validLocations = new[] { "Fridge", "Freezer", "Pantry" };
-                if (!validLocations.Contains(request.Location, StringComparer.OrdinalIgnoreCase))
-                {
-                    return EdiensResults.ValidationProblem(
-                        context.Request.Path,
-                        errors: new Dictionary<string, string[]>
-                        {
-                            ["location"] = new[] { $"Location '{request.Location}' is invalid. Permitted: Fridge, Freezer, Pantry." }
-                        });
-                }
-                item.Location = validLocations.First(l => string.Equals(l, request.Location, StringComparison.OrdinalIgnoreCase));
-            }
-
-            // Оновлення терміну придатності, якщо передано
-            if (request.ExpiresAt.HasValue)
-            {
-                item.ExpiresAt = request.ExpiresAt.Value.ToUniversalTime();
-            }
-
             // Розрахунок нової кількості (підтримка як quantity, так і quantityDelta)
             decimal newQuantity;
             if (request.Quantity.HasValue)
@@ -304,7 +347,7 @@ public static class InventoryEndpoints
                 newQuantity = item.Quantity;
             }
 
-            // Перевірка інваріанту: невід'ємний залишок
+            // Перевірка інваріанту: невід'ємний залишок при списанні
             if (newQuantity < 0)
             {
                 var requestedDeduction = request.QuantityDelta.HasValue
@@ -325,21 +368,61 @@ public static class InventoryEndpoints
                     });
             }
 
+            if (normalizedLocation != null)
+            {
+                item.Location = normalizedLocation;
+            }
+
+            if (request.ExpiresAt.HasValue)
+            {
+                item.ExpiresAt = request.ExpiresAt.Value.ToUniversalTime();
+            }
+
             item.Quantity = newQuantity;
             if (request.MarkOpened && item.OpenedAt == null)
             {
                 item.OpenedAt = DateTime.UtcNow;
             }
             item.UpdatedAt = DateTime.UtcNow;
-            item.Version += 1; // Оновлюємо concurrency token
 
-            // Автоматичне очищення / видалення партії при нульовому залишку
-            if (newQuantity == 0)
+            var isRelational = db.Database.IsRelational();
+            if (isRelational)
             {
-                db.InventoryItems.Remove(item);
+                db.Entry(item).Property(x => x.Version).OriginalValue = clientVersion.Value;
+            }
+            else
+            {
+                item.Version += 1;
             }
 
-            await db.SaveChangesAsync(ct);
+            var strategy = db.Database.CreateExecutionStrategy();
+            await strategy.ExecuteAsync(async () =>
+            {
+                await using var tx = isRelational ? await db.Database.BeginTransactionAsync(ct) : null;
+                try
+                {
+                    if (newQuantity == 0)
+                    {
+                        db.InventoryItems.Remove(item);
+                    }
+
+                    await db.SaveChangesAsync(ct);
+                    await ShoppingListEndpoints.SyncFromPlannedInternalAsync(db, item.HouseholdId, userId, ct);
+
+                    if (tx != null)
+                    {
+                        await tx.CommitAsync(ct);
+                    }
+                }
+                catch
+                {
+                    if (tx != null)
+                    {
+                        await tx.RollbackAsync(ct);
+                    }
+                    throw;
+                }
+            });
 
             context.Response.Headers.ETag = ETagHelper.Format(item.Version);
             return Results.Ok(ToResponse(item));
@@ -357,6 +440,17 @@ public static class InventoryEndpoints
         {
             var userId = UserContext.GetCurrentUserId(context);
 
+            var deleteReason = string.IsNullOrWhiteSpace(reason) ? "MANUAL" : reason.Trim().ToUpperInvariant();
+            if (!AllowedDeleteReasons.Contains(deleteReason))
+            {
+                return EdiensResults.ValidationProblem(
+                    context.Request.Path,
+                    errors: new Dictionary<string, string[]>
+                    {
+                        ["reason"] = new[] { $"Invalid deletion reason '{reason}'. Permitted: SPOILED, CONSUMED_UNTRACKED, ENTERED_IN_ERROR, MANUAL." }
+                    });
+            }
+
             var item = await db.InventoryItems
                 .Include(i => i.Product)
                 .FirstOrDefaultAsync(i => i.Id == id, ct);
@@ -370,37 +464,60 @@ public static class InventoryEndpoints
                     resourceId: id.ToString());
             }
 
-            if (!await HouseholdAccessValidator.IsMemberAsync(db, item.HouseholdId, userId, ct))
+            if (!await HouseholdAccessValidator.CanMutateAsync(db, item.HouseholdId, userId, ct))
             {
                 return EdiensResults.Forbidden(
                     context.Request.Path,
-                    $"The authenticated user is not a registered member of household '{item.HouseholdId}'.",
-                    householdId: item.HouseholdId);
+                    $"The authenticated user does not have permission to delete inventory for household '{item.HouseholdId}'.",
+                    householdId: item.HouseholdId,
+                    requiredRole: HouseholdAccessValidator.RoleMember);
             }
 
-            var deleteReason = string.IsNullOrWhiteSpace(reason) ? "SPOILED" : reason;
-            if (deleteReason.Equals("SPOILED", StringComparison.OrdinalIgnoreCase))
+            var isRelational = db.Database.IsRelational();
+            var strategy = db.Database.CreateExecutionStrategy();
+            await strategy.ExecuteAsync(async () =>
             {
-                db.OutboxMessages.Add(new OutboxMessage
+                await using var tx = isRelational ? await db.Database.BeginTransactionAsync(ct) : null;
+                try
                 {
-                    Id = Guid.NewGuid(),
-                    EventType = "InventoryItemSpoiled",
-                    Payload = JsonSerializer.Serialize(new
+                    if (deleteReason == "SPOILED")
                     {
-                        itemId = item.Id,
-                        householdId = item.HouseholdId,
-                        productName = item.Product?.Name,
-                        quantity = item.Quantity,
-                        unit = item.Unit,
-                        spoiledAt = DateTime.UtcNow
-                    }),
-                    Status = "PENDING",
-                    CreatedAt = DateTime.UtcNow
-                });
-            }
+                        db.OutboxMessages.Add(new OutboxMessage
+                        {
+                            Id = Guid.NewGuid(),
+                            EventType = "InventoryItemSpoiled",
+                            Payload = JsonSerializer.Serialize(new
+                            {
+                                itemId = item.Id,
+                                householdId = item.HouseholdId,
+                                productName = item.Product?.Name,
+                                quantity = item.Quantity,
+                                unit = item.Unit,
+                                spoiledAt = DateTime.UtcNow
+                            }),
+                            Status = "PENDING",
+                            CreatedAt = DateTime.UtcNow
+                        });
+                    }
 
-            db.InventoryItems.Remove(item);
-            await db.SaveChangesAsync(ct);
+                    db.InventoryItems.Remove(item);
+                    await db.SaveChangesAsync(ct);
+                    await ShoppingListEndpoints.SyncFromPlannedInternalAsync(db, item.HouseholdId, userId, ct);
+
+                    if (tx != null)
+                    {
+                        await tx.CommitAsync(ct);
+                    }
+                }
+                catch
+                {
+                    if (tx != null)
+                    {
+                        await tx.RollbackAsync(ct);
+                    }
+                    throw;
+                }
+            });
 
             return Results.NoContent();
         })
@@ -408,6 +525,88 @@ public static class InventoryEndpoints
         .WithSummary("Видалити партію продукту");
 
         return endpoints;
+    }
+
+    private static Dictionary<string, string[]> ValidateCreateRequest(
+        CreateInventoryItemRequest request,
+        out string normalizedLocation,
+        out string normalizedUnit)
+    {
+        var errors = new Dictionary<string, string[]>();
+
+        if (request.Quantity <= 0 || request.Quantity > MaxQuantity)
+        {
+            errors["quantity"] = new[] { $"Quantity must be greater than 0 and at most {MaxQuantity}." };
+        }
+
+        var trimmedName = (request.ProductName ?? string.Empty).Trim();
+        if (trimmedName.Length < 2 || trimmedName.Length > MaxProductNameLength)
+        {
+            errors["productName"] = new[] { $"ProductName must be between 2 and {MaxProductNameLength} characters." };
+        }
+
+        if (!UnitHelper.TryNormalizeLocation(request.Location, out normalizedLocation))
+        {
+            errors["location"] = new[] { $"Location '{request.Location}' is invalid. Permitted: Fridge, Freezer, Pantry." };
+        }
+
+        if (!UnitHelper.TryNormalizeInventoryUnit(request.Unit, out normalizedUnit))
+        {
+            errors["unit"] = new[] { $"Unit '{request.Unit}' is invalid. Permitted: 'g', 'ml', 'pcs'." };
+        }
+
+        return errors;
+    }
+
+    private static Dictionary<string, string[]> ValidateListFilters(
+        string? location,
+        string? status,
+        out string? normalizedLocation,
+        out string? normalizedStatus)
+    {
+        var errors = new Dictionary<string, string[]>();
+        normalizedLocation = null;
+        normalizedStatus = null;
+
+        if (!string.IsNullOrWhiteSpace(location))
+        {
+            if (!UnitHelper.TryNormalizeLocation(location, out var loc))
+            {
+                errors["location"] = new[] { $"Location '{location}' is invalid. Permitted: Fridge, Freezer, Pantry." };
+            }
+            else
+            {
+                normalizedLocation = loc;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(status))
+        {
+            switch (status.Trim().ToLowerInvariant())
+            {
+                case "all":
+                    normalizedStatus = null;
+                    break;
+                case "fresh":
+                    normalizedStatus = "FRESH";
+                    break;
+                case "expiring":
+                case "expiring_soon":
+                    normalizedStatus = "EXPIRING_SOON";
+                    break;
+                case "critical":
+                    normalizedStatus = "CRITICAL";
+                    break;
+                case "expired":
+                    normalizedStatus = "EXPIRED";
+                    break;
+                default:
+                    errors["status"] = new[] { $"Status '{status}' is invalid. Permitted: all, fresh, expiring, critical, expired." };
+                    break;
+            }
+        }
+
+        return errors;
     }
 
     private static (string status, int days) CalculateFreshness(DateTime expiresAt)

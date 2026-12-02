@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Modal } from './Modal';
 import { Button } from './Button';
 import { Input, FormField, FormLabel } from './Input';
@@ -32,10 +32,15 @@ export function ConflictResolutionModal({
   onReapplyWithServerQuantity,
   onCancel,
 }: ConflictResolutionModalProps) {
-  const [adjustedQuantity, setAdjustedQuantity] = useState<number>(() => {
-    // Default to deducting the same relative amount or setting server quantity
-    return Math.max(0, currentServerQuantity);
-  });
+  const [adjustedQuantity, setAdjustedQuantity] = useState<number>(() =>
+    Math.max(0, currentServerQuantity)
+  );
+
+  useEffect(() => {
+    if (isOpen) {
+      setAdjustedQuantity(Math.max(0, currentServerQuantity));
+    }
+  }, [isOpen, currentServerQuantity]);
 
   const handleCancel = () => {
     onCancel?.();
@@ -58,25 +63,27 @@ export function ConflictResolutionModal({
       onClose={handleCancel}
       maxWidth="lg"
       title={
-        <div className="flex items-center gap-2 text-amber-400">
-          <AlertTriangle className="h-5 w-5 shrink-0" />
-          <span>Конфлікт паралельного редагування (409 Conflict)</span>
+        <div className="flex items-center gap-2.5 text-[#EAB34B]">
+          <span className="h-8 w-8 rounded-full bg-[#EAB34B]/[0.12] border border-[#EAB34B]/25 flex items-center justify-center shrink-0">
+            <AlertTriangle className="h-4 w-4 text-[#EAB34B]" />
+          </span>
+          <span className="text-[#F3F6F4]">Продукт щойно оновили</span>
         </div>
       }
       description={
         <span>
-          Дані товару <strong>«{itemName}»</strong> були змінені {modifiedBy} після того,
-          як ви відкрили сторінку.
+          Дані продукту <strong className="text-[#D7DFDA]">«{itemName}»</strong> змінилися{' '}
+          {modifiedBy}, поки ви переглядали сторінку.
         </span>
       }
       footer={
-        <div className="flex items-center justify-between w-full">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 w-full">
           <Button variant="ghost" size="sm" onClick={handleCancel}>
             Скасувати
           </Button>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button variant="outline" size="sm" onClick={handleAcceptServer}>
-              Прийняти стан сервера
+              Прийняти поточний залишок
             </Button>
             <Button
               variant="default"
@@ -84,46 +91,41 @@ export function ConflictResolutionModal({
               icon={<Check className="h-4 w-4" />}
               onClick={handleApplyAdjusted}
             >
-              Застосувати корекцію
+              Зберегти нову кількість
             </Button>
           </div>
         </div>
       }
     >
-      <div className="space-y-4 pt-2">
-        {/* Version Comparison Card */}
-        <div className="grid grid-cols-2 gap-3 p-3.5 rounded-xl bg-zinc-900/60 border border-zinc-800">
+      <div className="space-y-4 pt-1">
+        <div className="grid grid-cols-2 gap-3 p-4 rounded-2xl bg-[#181E1B] border border-white/[0.07]">
           <div className="space-y-1">
-            <div className="text-[11px] font-medium text-zinc-400 uppercase tracking-wider">
+            <div className="text-[11px] font-medium text-[#8D9B93] uppercase tracking-[0.06em]">
               Ваша попередня спроба
             </div>
-            <div className="text-xl font-bold font-mono text-zinc-300">
-              {attemptedQuantity} <span className="text-sm font-normal text-zinc-500">{unit}</span>
+            <div className="text-xl font-bold font-mono text-[#D7DFDA]">
+              {attemptedQuantity}{' '}
+              <span className="text-sm font-normal text-[#7E8B84]">{unit}</span>
             </div>
-            <div className="text-[11px] text-zinc-500 font-mono">Версія застаріла</div>
+            <div className="text-[11px] text-[#7E8B84]">Дані застаріли</div>
           </div>
 
-          <div className="space-y-1 border-l border-zinc-800/80 pl-3.5">
-            <div className="text-[11px] font-medium text-amber-400 uppercase tracking-wider flex items-center gap-1">
-              <span>Актуально на сервері</span>
+          <div className="space-y-1 border-l border-white/[0.07] pl-4">
+            <div className="text-[11px] font-medium text-[#EAB34B] uppercase tracking-[0.06em]">
+              Актуально зараз
             </div>
-            <div className="text-xl font-bold font-mono text-amber-300">
-              {currentServerQuantity} <span className="text-sm font-normal text-amber-400/70">{unit}</span>
+            <div className="text-xl font-bold font-mono text-[#EAB34B]">
+              {currentServerQuantity}{' '}
+              <span className="text-sm font-normal text-[#EAB34B]/75">{unit}</span>
             </div>
-            {currentETag && (
-              <div className="text-[11px] text-zinc-400 font-mono flex items-center gap-1">
-                <span>ETag (xmin):</span>
-                <span className="text-zinc-300 bg-zinc-800 px-1.5 py-0.2 rounded">{currentETag}</span>
-              </div>
-            )}
+            <div className="text-[11px] text-[#8D9B93]">Оновлено щойно</div>
           </div>
         </div>
 
-        {/* Action Choice: Re-adjust quantity */}
-        <div className="space-y-2 p-3.5 rounded-xl bg-zinc-950 border border-zinc-800/70">
-          <div className="flex items-center gap-2 text-xs font-medium text-zinc-300">
-            <RefreshCw className="h-3.5 w-3.5 text-sky-400" />
-            <span>Скоригувати новий залишок для збереження:</span>
+        <div className="space-y-3 p-4 rounded-2xl bg-[#111613] border border-white/[0.07]">
+          <div className="flex items-center gap-2 text-xs font-medium text-[#D7DFDA]">
+            <RefreshCw className="h-3.5 w-3.5 text-[#52D6A8]" />
+            <span>Скоригувати новий залишок:</span>
           </div>
 
           <FormField>
@@ -139,9 +141,6 @@ export function ConflictResolutionModal({
               suffix={unit}
             />
           </FormField>
-          <p className="text-[11px] text-zinc-500">
-            Операція буде виконана атомарно з новим заголовком <code className="text-zinc-400 font-mono">If-Match: {currentETag || 'W/\"...\"'}</code>.
-          </p>
         </div>
       </div>
     </Modal>

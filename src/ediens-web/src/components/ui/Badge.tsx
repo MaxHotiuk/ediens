@@ -15,6 +15,33 @@ export interface BadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
   dot?: boolean;
 }
 
+const VARIANT_STYLES: Record<NonNullable<BadgeProps['variant']>, string> = {
+  default: 'bg-[#1A211D] text-[#D7DFDA] border-white/[0.08]',
+  secondary: 'bg-[#151A17] text-[#8D9B93] border-white/[0.06]',
+  outline: 'bg-white/[0.03] text-[#D7DFDA] border-white/[0.08]',
+  'fefo-fresh':
+    'bg-[#52D6A8]/[0.10] text-[#52D6A8] border-[#52D6A8]/20 font-mono text-xs',
+  'fefo-warning':
+    'bg-[#EAB34B]/[0.10] text-[#EAB34B] border-[#EAB34B]/20 font-mono text-xs',
+  'fefo-critical':
+    'bg-[#E85D5D]/[0.12] text-[#E85D5D] border-[#E85D5D]/25 font-mono text-xs',
+  'fefo-expired':
+    'bg-[#151A17] text-[#7E8B84] border-white/[0.06] font-mono text-xs line-through',
+  offline:
+    'bg-[#181E1B] text-[#8D9B93] border-dashed border-white/[0.12] font-mono text-xs',
+};
+
+const DOT_COLORS: Record<NonNullable<BadgeProps['variant']>, string> = {
+  default: 'bg-[#A8B5AE]',
+  secondary: 'bg-[#7E8B84]',
+  outline: 'bg-[#A8B5AE]',
+  'fefo-fresh': 'bg-[#52D6A8]',
+  'fefo-warning': 'bg-[#EAB34B]',
+  'fefo-critical': 'bg-[#E85D5D]',
+  'fefo-expired': 'bg-[#7E8B84]',
+  offline: 'bg-[#7E8B84]',
+};
+
 export function Badge({
   className,
   variant = 'default',
@@ -22,45 +49,18 @@ export function Badge({
   children,
   ...props
 }: BadgeProps) {
-  const variantStyles = {
-    default: 'bg-zinc-800 text-zinc-200 border-zinc-700/60',
-    secondary: 'bg-zinc-900 text-zinc-400 border-zinc-800',
-    outline: 'bg-transparent text-zinc-300 border-zinc-700',
-    'fefo-fresh':
-      'bg-emerald-950/40 text-emerald-300 border-emerald-800/60 font-mono text-xs',
-    'fefo-warning':
-      'bg-amber-950/40 text-amber-300 border-amber-800/60 font-mono text-xs',
-    'fefo-critical':
-      'bg-rose-950/50 text-rose-300 border-rose-800/70 font-mono text-xs animate-pulse-subtle',
-    'fefo-expired':
-      'bg-zinc-900/80 text-zinc-500 border-zinc-800 font-mono text-xs line-through',
-    offline:
-      'bg-zinc-800/50 text-zinc-400 border-dashed border-zinc-600 font-mono text-xs',
-  };
-
-  const dotColors = {
-    default: 'bg-zinc-400',
-    secondary: 'bg-zinc-500',
-    outline: 'bg-zinc-400',
-    'fefo-fresh': 'bg-emerald-400',
-    'fefo-warning': 'bg-amber-400',
-    'fefo-critical': 'bg-rose-400 animate-ping',
-    'fefo-expired': 'bg-zinc-600',
-    offline: 'bg-zinc-500',
-  };
-
   return (
     <span
       className={cn(
         'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium border select-none transition-colors',
-        variantStyles[variant],
+        VARIANT_STYLES[variant],
         className
       )}
       {...props}
     >
       {dot && (
         <span
-          className={cn('h-1.5 w-1.5 rounded-full shrink-0', dotColors[variant])}
+          className={cn('h-1.5 w-1.5 rounded-full shrink-0', DOT_COLORS[variant])}
           aria-hidden="true"
         />
       )}
@@ -97,7 +97,7 @@ export function FreshnessBadge({
     case 'CRITICAL':
       return (
         <Badge variant="fefo-critical" dot className={className}>
-          {days !== undefined && days === 0 ? '< 24 год!' : `Критично (${days}д)`}
+          {days !== undefined && days === 0 ? 'Сьогодні' : `Критично (${days}д)`}
         </Badge>
       );
     case 'EXPIRED':
@@ -107,4 +107,51 @@ export function FreshnessBadge({
         </Badge>
       );
   }
+}
+
+export interface FilterChipProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+  active?: boolean;
+  count?: number;
+  icon?: React.ReactNode;
+}
+
+/**
+ * Tactile pill filter chip for category and freshness filters.
+ */
+export function FilterChip({
+  active = false,
+  count,
+  icon,
+  children,
+  className,
+  type = 'button',
+  ...props
+}: FilterChipProps) {
+  return (
+    <button
+      type={type}
+      aria-pressed={active}
+      className={cn(
+        'inline-flex items-center gap-1.5 h-9 px-4 rounded-full text-xs border transition-all duration-150 select-none active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#52D6A8]/50 whitespace-nowrap',
+        active
+          ? 'bg-gradient-to-r from-[#C8F560] to-[#52D6A8] text-[#0A0D0B] border-transparent font-semibold shadow-sm shadow-[#52D6A8]/15'
+          : 'bg-[#151A17] text-[#A8B5AE] border-white/[0.07] font-medium hover:bg-[#1B221E] hover:text-[#F3F6F4] hover:border-white/[0.12]',
+        className
+      )}
+      {...props}
+    >
+      {icon && <span className="inline-flex shrink-0">{icon}</span>}
+      <span>{children}</span>
+      {count !== undefined && (
+        <span
+          className={cn(
+            'text-[11px] font-mono tabular-nums',
+            active ? 'text-[#0A0D0B]/75' : 'text-[#7E8B84]'
+          )}
+        >
+          {count}
+        </span>
+      )}
+    </button>
+  );
 }
