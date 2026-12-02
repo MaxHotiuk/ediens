@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, PlusCircle, Search, Trash2 } from 'lucide-react';
-import { MeasurementUnit, ProductCatalogItem } from '../../types/api';
+import { MeasurementUnit, ProductCatalogItem, ShoppingMeasurementUnit } from '../../types/api';
+import { ALL_UNIT_OPTIONS } from '../../lib/storageHeuristics';
 import { searchProducts } from '../../api/recipesAndPlanning';
 import { Input, Select } from '../../components/ui/Input';
+import { QuantityStepper } from '../../components/ui/QuantityStepper';
 import { Button } from '../../components/ui/Button';
 import { cn } from '../../lib/utils';
 
@@ -10,7 +12,7 @@ export interface IngredientRowState {
   productId?: string;
   productName: string;
   quantity: string;
-  unit: MeasurementUnit;
+  unit: MeasurementUnit | ShoppingMeasurementUnit;
   isOptional?: boolean;
   optionGroupKey?: string | null;
   groupLabel?: string | null;
@@ -188,24 +190,29 @@ export function IngredientRowEditor({
 
         {/* Quantity, Unit & Remove */}
         <div className="flex items-center gap-2">
-          <Input
-            type="number"
-            min="0.1"
-            step="any"
-            value={row.quantity}
-            onChange={(e) => onFieldChange('quantity', e.target.value)}
-            className="w-24 tabular-nums"
-            aria-label="Кількість інгредієнта"
-          />
-          <div className="w-24">
+          <div className="w-32 shrink-0">
+            <QuantityStepper
+              size="sm"
+              unit={row.unit}
+              min={0.1}
+              value={row.quantity}
+              onChange={(val) => onFieldChange('quantity', val)}
+              aria-label="Кількість інгредієнта"
+            />
+          </div>
+          <div className="w-20 shrink-0">
             <Select
+              pill
               value={row.unit}
               onChange={(e) => onFieldChange('unit', e.target.value)}
               aria-label="Одиниця виміру"
+              className="h-9 py-1.5 pl-3 pr-2.5 text-xs"
             >
-              <option value="g">г</option>
-              <option value="ml">мл</option>
-              <option value="pcs">шт</option>
+              {ALL_UNIT_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.shortLabel}
+                </option>
+              ))}
             </Select>
           </div>
           <Button

@@ -447,11 +447,6 @@ export function InventoryDashboard({ householdId, onShowToast }: InventoryDashbo
     };
   }, [openPopover]);
 
-  const cycleSortBy = () => {
-    const idx = SORT_ORDER.indexOf(sortBy);
-    setSortBy(SORT_ORDER[(idx + 1) % SORT_ORDER.length]);
-  };
-
   const locationOptions = [
     {
       id: 'All' as const,
@@ -558,8 +553,8 @@ export function InventoryDashboard({ householdId, onShowToast }: InventoryDashbo
           />
         </div>
 
-        {/* Mobile / Tablet (< lg): 3 Circular Popover Triggers */}
-        <div ref={popoverContainerRef} className="relative flex lg:hidden items-center gap-1.5 shrink-0">
+        {/* 3 Circular Popover Triggers (All Screen Sizes) */}
+        <div ref={popoverContainerRef} className="relative flex items-center gap-1.5 shrink-0">
           {/* 1. Storage Location Filter Circle */}
           <button
             type="button"
@@ -718,84 +713,6 @@ export function InventoryDashboard({ householdId, onShowToast }: InventoryDashbo
                 })}
             </div>
           )}
-        </div>
-
-        {/* Desktop (lg+): Inline Filter & Sort Buttons */}
-        <div className="hidden lg:flex items-center gap-1 shrink-0">
-          {/* Storage Location Icon-Only Buttons */}
-          {locationOptions.map((loc) => {
-            const isActive = selectedLocation === loc.id;
-            const labelWithCount = `${loc.label} (${loc.count})`;
-            return (
-              <button
-                key={loc.id}
-                type="button"
-                onClick={() => setSelectedLocation(loc.id)}
-                aria-label={labelWithCount}
-                title={labelWithCount}
-                aria-pressed={isActive}
-                className={cn(
-                  'h-9 w-9 rounded-full flex items-center justify-center border transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#52D6A8]/50',
-                  isActive
-                    ? 'bg-[#C8F560]/15 border-[#C8F560]/40 text-[#C8F560]'
-                    : 'bg-[#141916] border-white/[0.08] text-[#8D9B93] hover:text-[#F3F6F4] hover:border-white/[0.14]'
-                )}
-              >
-                {loc.icon}
-              </button>
-            );
-          })}
-
-          <span className="h-5 w-px bg-white/[0.08] mx-0.5 shrink-0" aria-hidden="true" />
-
-          {/* Freshness Colored-Dot Icon-Only Buttons */}
-          {freshnessOptions.slice(1).map((pill) => {
-            const isActive = freshnessFilter === pill.id;
-            const labelWithCount = `${pill.label} (${pill.count})`;
-            return (
-              <button
-                key={pill.id}
-                type="button"
-                onClick={() => setFreshnessFilter(isActive ? 'ALL' : pill.id)}
-                aria-label={labelWithCount}
-                title={labelWithCount}
-                aria-pressed={isActive}
-                className={cn(
-                  'h-9 w-9 rounded-full flex items-center justify-center border transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#52D6A8]/50',
-                  isActive
-                    ? 'bg-[#C8F560]/15 border-[#C8F560]/40'
-                    : 'bg-[#141916] border-white/[0.08] hover:border-white/[0.14]'
-                )}
-              >
-                <span
-                  className={cn(
-                    'h-2.5 w-2.5 rounded-full',
-                    pill.dotColor,
-                    isActive && 'ring-2 ring-white/30'
-                  )}
-                  aria-hidden="true"
-                />
-              </button>
-            );
-          })}
-
-          <span className="h-5 w-px bg-white/[0.08] mx-0.5 shrink-0" aria-hidden="true" />
-
-          {/* Compact Icon-Only Sort Cycle Button */}
-          <button
-            type="button"
-            onClick={cycleSortBy}
-            aria-label={`Сортування: ${SORT_LABELS[sortBy]}`}
-            title={`Сортування: ${SORT_LABELS[sortBy]}`}
-            className={cn(
-              'h-9 w-9 rounded-full flex items-center justify-center border transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#52D6A8]/50',
-              sortBy !== 'EXPIRY'
-                ? 'bg-[#C8F560]/15 border-[#C8F560]/40 text-[#C8F560]'
-                : 'bg-[#141916] border-white/[0.08] text-[#8D9B93] hover:text-[#F3F6F4] hover:border-white/[0.14]'
-            )}
-          >
-            <ArrowUpDown className="h-4 w-4" />
-          </button>
         </div>
       </div>
 

@@ -10,6 +10,7 @@ import {
   Textarea,
 } from '../../components/ui/Input';
 import { MacroDotSummary } from '../../components/viz';
+import { toCanonicalMeasurement } from '../../lib/storageHeuristics';
 import { MeasurementUnit, ProductCatalogItem } from '../../types/api';
 import {
   CreateOrUpdateRecipePayload,
@@ -335,11 +336,12 @@ export function RecipeFormModal({
         return;
       }
       const normalizedGroupKey = row.optionGroupKey?.trim() || null;
+      const canonical = toCanonicalMeasurement(qty, row.unit);
       parsedIngredients.push({
         productId: row.productId,
         productName: row.productName.trim(),
-        quantity: qty,
-        unit: row.unit,
+        quantity: canonical.quantity,
+        unit: canonical.unit,
         isOptional: Boolean(row.isOptional),
         optionGroupKey: normalizedGroupKey,
         groupLabel: normalizedGroupKey ? row.groupLabel?.trim() || null : null,

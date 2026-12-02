@@ -10,7 +10,7 @@ import {
 import { cn } from '../../lib/utils';
 
 const ACTION_BTN =
-  'inline-flex h-10 items-center justify-center gap-2 rounded-full border border-white/[0.08] bg-[#141916] px-3.5 text-xs font-medium text-[#D7DFDA] transition-colors hover:border-white/20 hover:bg-[#181E1B] hover:text-[#F3F6F4] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C8F560]/60 disabled:opacity-50';
+  'inline-flex min-h-[44px] sm:min-h-0 sm:h-10 items-center justify-center gap-2 rounded-full border border-white/[0.08] bg-[#141916] px-3.5 text-xs font-medium text-[#D7DFDA] transition-colors hover:border-white/20 hover:bg-[#181E1B] hover:text-[#F3F6F4] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C8F560]/60 disabled:opacity-50';
 
 const ICON_BTN =
   'flex h-10 w-10 items-center justify-center rounded-full border border-white/[0.08] bg-[#141916] text-[#D7DFDA] transition-colors hover:border-white/20 hover:bg-[#181E1B] hover:text-[#F3F6F4] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C8F560]/60 disabled:opacity-50';

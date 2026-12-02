@@ -535,7 +535,7 @@ export function RecipeDetailPage({
   const isAllAvailable = missingCount === 0;
 
   return (
-    <div className="mx-auto max-w-4xl pb-28 space-y-6 animate-fade-in">
+    <div className="mx-auto max-w-4xl pb-[calc(7.5rem+env(safe-area-inset-bottom))] sm:pb-24 space-y-6 animate-fade-in">
       {/* Compact Top Navigation & Action Bar */}
       <RecipeHero
         title={recipe.title}
@@ -668,9 +668,9 @@ export function RecipeDetailPage({
         </div>
       </div>
 
-      {/* Sticky Action Bar: Primary "Зʼїсти" + Secondary "Приготувати заготовку" */}
-      <div className="sticky bottom-4 z-20">
-        <div className="flex flex-col gap-2 rounded-[28px] border border-white/[0.08] bg-[#0A0D0B]/90 p-2.5 shadow-[0_-12px_40px_rgba(0,0,0,0.65)] backdrop-blur-xl sm:flex-row">
+      {/* Fixed Bottom Action Bar: Primary "Зʼїсти" + Secondary "Приготувати заготовку" */}
+      <div className="fixed inset-x-0 bottom-0 z-30 lg:pl-72 px-4 sm:px-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 bg-gradient-to-t from-[#0A0D0B] via-[#0A0D0B]/95 to-transparent pointer-events-none">
+        <div className="mx-auto max-w-4xl pointer-events-auto flex flex-col gap-2 rounded-[28px] border border-white/[0.08] bg-[#141916]/95 p-2 shadow-[0_-12px_40px_rgba(0,0,0,0.75)] backdrop-blur-xl sm:flex-row">
           <Button
             type="button"
             variant="secondary"

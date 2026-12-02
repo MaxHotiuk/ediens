@@ -805,10 +805,10 @@ export function AppShell({
 
         {/* Centered Main Canvas */}
         <main
-          className={`flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 pt-4 sm:pt-5 ${
+          className={`flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 ${
             hideChrome
-              ? 'pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] lg:pb-10'
-              : 'pb-[calc(7rem+env(safe-area-inset-bottom,0px))] lg:pb-10'
+              ? 'pt-[calc(0.75rem+env(safe-area-inset-top,0px))] sm:pt-5 pb-0'
+              : 'pt-4 sm:pt-5 pb-[calc(7rem+env(safe-area-inset-bottom,0px))] lg:pb-10'
           }`}
         >
           {children}
