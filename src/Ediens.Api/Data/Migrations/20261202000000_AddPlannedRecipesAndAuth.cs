@@ -69,6 +69,20 @@ namespace Ediens.Api.Data.Migrations
                         ON meal_logs ("UserId", "IdempotencyKey")
                         WHERE "IdempotencyKey" IS NOT NULL;
 
+                    UPDATE inventory_items
+                    SET "Quantity" = ROUND("Quantity" * 1000, 2),
+                        "Unit" = 'g'
+                    WHERE LOWER(TRIM("Unit")) = 'kg';
+
+                    UPDATE inventory_items
+                    SET "Quantity" = ROUND("Quantity" * 1000, 2),
+                        "Unit" = 'ml'
+                    WHERE LOWER(TRIM("Unit")) = 'l';
+
+                    UPDATE inventory_items
+                    SET "Unit" = LOWER(TRIM("Unit"))
+                    WHERE "Unit" <> LOWER(TRIM("Unit"));
+
                     DO $$
                     BEGIN
                         IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_household_members_role') THEN
