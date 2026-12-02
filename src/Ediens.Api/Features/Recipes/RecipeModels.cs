@@ -10,7 +10,10 @@ public record RecipeIngredientDto(
     [property: JsonPropertyName("unit")] string Unit,
     [property: JsonPropertyName("isAvailable")] bool IsAvailable,
     [property: JsonPropertyName("availableQuantity")] decimal AvailableQuantity = 0,
-    [property: JsonPropertyName("isOptional")] bool IsOptional = false
+    [property: JsonPropertyName("isOptional")] bool IsOptional = false,
+    [property: JsonPropertyName("optionGroupKey")] string? OptionGroupKey = null,
+    [property: JsonPropertyName("groupLabel")] string? GroupLabel = null,
+    [property: JsonPropertyName("sortOrder")] int SortOrder = 0
 );
 
 public record RecipeRecommendationItem(
@@ -83,7 +86,20 @@ public record RecipeIngredientRequest(
     [property: JsonPropertyName("productName")] string ProductName,
     [property: JsonPropertyName("quantity")] decimal Quantity,
     [property: JsonPropertyName("unit")] string Unit,
-    [property: JsonPropertyName("isOptional")] bool IsOptional = false
+    [property: JsonPropertyName("isOptional")] bool IsOptional = false,
+    [property: JsonPropertyName("optionGroupKey")] string? OptionGroupKey = null,
+    [property: JsonPropertyName("groupLabel")] string? GroupLabel = null,
+    [property: JsonPropertyName("sortOrder")] int SortOrder = 0
+);
+
+public record ChosenIngredientSelection(
+    [property: JsonPropertyName("recipeIngredientId")] Guid RecipeIngredientId,
+    [property: JsonPropertyName("productId")] Guid ProductId,
+    [property: JsonPropertyName("productName")] string ProductName,
+    [property: JsonPropertyName("quantity")] decimal Quantity,
+    [property: JsonPropertyName("unit")] string Unit,
+    [property: JsonPropertyName("optionGroupKey")] string? OptionGroupKey,
+    [property: JsonPropertyName("isOptional")] bool IsOptional
 );
 
 public record CreateOrUpdateRecipeRequest(
@@ -131,13 +147,15 @@ public record CreatePlannedRecipeRequest(
     [property: JsonPropertyName("recipeId")] Guid RecipeId,
     [property: JsonPropertyName("servings")] int Servings = 1,
     [property: JsonPropertyName("plannedDate")] DateTime? PlannedDate = null,
-    [property: JsonPropertyName("notes")] string? Notes = null
+    [property: JsonPropertyName("notes")] string? Notes = null,
+    [property: JsonPropertyName("chosenIngredients")] List<ChosenIngredientSelection>? ChosenIngredients = null
 );
 
 public record UpdatePlannedRecipeRequest(
     [property: JsonPropertyName("servings")] int? Servings = null,
     [property: JsonPropertyName("plannedDate")] DateTime? PlannedDate = null,
-    [property: JsonPropertyName("notes")] string? Notes = null
+    [property: JsonPropertyName("notes")] string? Notes = null,
+    [property: JsonPropertyName("chosenIngredients")] List<ChosenIngredientSelection>? ChosenIngredients = null
 );
 
 public record PlannedRecipeDto(
@@ -155,7 +173,8 @@ public record PlannedRecipeDto(
     [property: JsonPropertyName("notes")] string? Notes,
     [property: JsonPropertyName("ingredients")] List<RecipeIngredientDto> Ingredients,
     [property: JsonPropertyName("createdAt")] DateTime CreatedAt,
-    [property: JsonPropertyName("updatedAt")] DateTime UpdatedAt
+    [property: JsonPropertyName("updatedAt")] DateTime UpdatedAt,
+    [property: JsonPropertyName("chosenIngredients")] List<ChosenIngredientSelection>? ChosenIngredients = null
 );
 
 public record ConsumePlannedRecipeRequest(

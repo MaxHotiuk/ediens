@@ -134,3 +134,18 @@ To systematically eliminate all fallbacks and establish end-to-end integration, 
 4. **`FIX-04`**: End-to-End Fix: Meals, Macros & Smart Recipes Slices (Backend + Frontend)
 5. **`FIX-05`**: End-to-End Fix: Households & Shopping List Sync + OpenAPI Alignment
 6. **`FIX-06`**: Docker Compose Full-Stack Integration & E2E Smoke Verification
+
+---
+
+## 7. Phase 4 Refinement Pass & Codebase Hygiene Update (2026-12-02)
+
+All Phase 2 stabilization tasks (`FIX-01`–`FIX-06`) and the Phase 4 Refinement Pass have been completed and verified:
+
+- **AND/OR/Optional Recipe Ingredients:** `RecipeIngredient` extended with `OptionGroupKey`, `GroupLabel`, `SortOrder`, and missing-first block sorting; `PlannedRecipe` persists `ChosenIngredientsJson`; frontend uses `ingredientBlocks.ts` and `IngredientSelectionModal.tsx`.
+- **PreparedDish Lifecycle:** Added `prepared_dishes` table and `/api/v1/households/{id}/prepared-dishes` CRUD endpoints; separated `"Приготувати заготовку"` (creates `PreparedDish` without `MealLog`) from `"Зʼїсти"` (consumption).
+- **Unified Eat & Household-Member Splits:** Added `POST /api/v1/households/{id}/meals/eat` supporting `PreparedDish`, `Recipe`, and `DirectProduct` with strict `Owner`/`Member` validation on `Consumers`; unified UI via `EatModal.tsx`.
+- **Direct Product Eating:** Added `DirectProductPickerModal.tsx` for direct inventory consumption.
+- **DailyNutritionSummary & Macro History:** Added `daily_nutrition_summaries` table, `GET /api/v1/nutrition/history`, and `MacroHistoryPanel.tsx`.
+- **Sidebar Remaining Calories & Kitchen Readiness Removal:** Moved `"Залишок калорій"` to `AppShell.tsx` (desktop sidebar and mobile bar); removed all `"Готовність кухні"` / `KitchenReadiness` / `ScoreRingCard` references.
+- **Portal Modals:** `Modal.tsx` and `QuickActionSheet.tsx` use React `createPortal` to render at `document.body`.
+- **Dead-Code Cleanup (Wave 5 QA 5D):** Confirmed 0 remaining imports and deleted unused superseded files `src/ediens-web/src/components/viz/ScoreRingCard.tsx`, `src/ediens-web/src/features/home/CookPlannedModal.tsx`, and `src/ediens-web/src/features/home/DailyNutritionCard.tsx` (along with the `ScoreRingCard` barrel export in `src/ediens-web/src/components/viz/index.ts`).

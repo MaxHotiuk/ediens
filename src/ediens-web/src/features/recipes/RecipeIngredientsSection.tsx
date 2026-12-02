@@ -1,54 +1,79 @@
-import { useState } from 'react';
-import { Check, Plus } from 'lucide-react';
-import { ScaledIngredient } from '../../lib/recipeScaling';
-import { InsufficientInventoryExtensions } from '../../types/api';
+import { RecipeIngredient } from '../../types/api';
 import { CompactItemRow } from '../../components/viz';
 import { cn } from '../../lib/utils';
+import {
+  ScaledRecipeIngredient,
+  groupRecipeIngredients,
+} from './ingredientBlocks';
 
 export interface RecipeIngredientsSectionProps {
-  ingredients: ScaledIngredient[];
+  ingredients: RecipeIngredient[];
   servings: number;
-  missingCount: number;
-  onAddMissingItem: (
-    items: InsufficientInventoryExtensions['missingIngredients']
-  ) => Promise<void> | void;
+  missingCount?: number;
+}
+
+function IngredientRow({
+  ing,
+  isOptionalBadge = false,
+}: {
+  ing: ScaledRecipeIngredient;
+  isOptionalBadge?: boolean;
+}) {
+  const dotColor = ing.hasEnough ? '#52D6A8' : '#E85D5D';
+
+  return (
+    <CompactItemRow
+      title={ing.productName}
+      iconContainerClassName="bg-[#181E1B]"
+      icon={
+        <span
+          className="h-2.5 w-2.5 rounded-full"
+          style={{
+            backgroundColor: dotColor,
+            boxShadow: `0 0 10px ${dotColor}66`,
+          }}
+          aria-hidden="true"
+        />
+      }
+      subtitle={
+        <span className="inline-flex flex-wrap items-center gap-1.5">
+          <span className="tabular-nums">
+            Є: {ing.availableQuantity} {ing.unit}
+          </span>
+          {isOptionalBadge && (
+            <span className="rounded-full border border-white/[0.08] bg-[#181E1B] px-2 py-0.5 text-[10px] font-medium text-[#A8B5AE]">
+              Опційно
+            </span>
+          )}
+        </span>
+      }
+      trailingValue={
+        <span className="text-xs font-semibold text-[#F3F6F4] tabular-nums">
+          {ing.requiredQuantity} {ing.unit}
+        </span>
+      }
+    />
+  );
 }
 
 /**
- * Scaled ingredient rows using CompactItemRow with semantic stock dots,
- * optional pill, and single-tap shortfall quick-add pills.
+ * Renders recipe ingredients grouped into AND (required), OR (choice groups),
+ * and Optional blocks with live inventory availability.
  */
 export function RecipeIngredientsSection({
   ingredients,
   servings,
   missingCount,
-  onAddMissingItem,
 }: RecipeIngredientsSectionProps) {
-  const [addedKeys, setAddedKeys] = useState<Record<string, boolean>>({});
-  const [busyKey, setBusyKey] = useState<string | null>(null);
-
-  const handleQuickAdd = async (ing: ScaledIngredient, key: string) => {
-    if (busyKey === key) return;
-    setBusyKey(key);
-    try {
-      await onAddMissingItem([
-        {
-          productId: ing.productId,
-          productName: ing.productName,
-          requiredQuantity: ing.requiredQuantity,
-          availableQuantity: ing.availableQuantity,
-          unit: ing.unit,
-          shortfall: ing.shortfall,
-        },
-      ]);
-      setAddedKeys((prev) => ({ ...prev, [key]: true }));
-    } finally {
-      setBusyKey(null);
-    }
-  };
+  const grouped = groupRecipeIngredients(ingredients, servings);
+  const effectiveMissing = missingCount ?? grouped.missingRequiredCount;
+  const hasAny =
+    grouped.requiredAnd.length > 0 ||
+    grouped.orGroups.length > 0 ||
+    grouped.optionalStandalone.length > 0;
 
   return (
-    <section className="space-y-3">
+    <section className="space-y-4">
       <div className="flex items-center justify-between gap-2 px-1">
         <div className="flex items-center gap-2">
           <h2 className="text-base font-semibold tracking-tight text-[#F3F6F4]">
@@ -59,93 +84,120 @@ export function RecipeIngredientsSection({
           </span>
         </div>
 
-        {missingCount > 0 && (
+        {effectiveMissing > 0 && (
           <span className="text-xs font-medium text-[#E85D5D] tabular-nums">
-            Бракує: {missingCount}
+            Бракує: {effectiveMissing}
           </span>
         )}
       </div>
 
-      {ingredients.length === 0 ? (
+      {!hasAny ? (
         <div className="rounded-[24px] border border-white/[0.06] bg-[#141916] p-5 text-center text-xs text-[#7E8B84]">
           Інгредієнти не вказані.
         </div>
       ) : (
-        <div className="space-y-2.5">
-          {ingredients.map((ing, idx) => {
-            const key = `${ing.productId || ing.productName}-${idx}`;
-            const isShort = !ing.isOptional && ing.shortfall > 0;
-            const dotColor = ing.hasEnough ? '#52D6A8' : '#E85D5D';
-            const isAdded = Boolean(addedKeys[key]);
-
-            return (
-              <CompactItemRow
-                key={key}
-                title={ing.productName}
-                iconContainerClassName="bg-[#181E1B]"
-                icon={
-                  <span
-                    className="h-2.5 w-2.5 rounded-full"
-                    style={{
-                      backgroundColor: dotColor,
-                      boxShadow: `0 0 10px ${dotColor}66`,
-                    }}
-                    aria-hidden="true"
+        <div className="space-y-4">
+          {/* AND (Required) Block */}
+          {grouped.requiredAnd.length > 0 && (
+            <div className="space-y-2">
+              {(grouped.orGroups.length > 0 || grouped.optionalStandalone.length > 0) && (
+                <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-[#7E8B84]">
+                  Обовʼязкові
+                </div>
+              )}
+              <div className="space-y-2">
+                {grouped.requiredAnd.map((ing, idx) => (
+                  <IngredientRow
+                    key={`and-${ing.id || ing.productId || ing.productName}-${idx}`}
+                    ing={ing}
                   />
-                }
-                subtitle={
-                  <span className="inline-flex flex-wrap items-center gap-1.5">
-                    <span
-                      className="inline-block h-1.5 w-1.5 rounded-full shrink-0"
-                      style={{ backgroundColor: dotColor }}
-                      aria-hidden="true"
-                    />
-                    <span className="tabular-nums">
-                      Є: {ing.availableQuantity} {ing.unit}
-                    </span>
-                    {ing.isOptional && (
-                      <span className="rounded-full border border-white/[0.08] bg-[#181E1B] px-2 py-0.5 text-[10px] font-medium text-[#A8B5AE]">
-                        Опційно
-                      </span>
-                    )}
-                  </span>
-                }
-                trailingValue={
-                  <div className="flex flex-col items-end gap-1">
-                    <span className="text-xs font-semibold text-[#F3F6F4] tabular-nums">
-                      {ing.requiredQuantity} {ing.unit}
-                    </span>
+                ))}
+              </div>
+            </div>
+          )}
 
-                    {isShort && (
-                      <button
-                        type="button"
-                        disabled={busyKey === key}
-                        onClick={() => handleQuickAdd(ing, key)}
-                        className={cn(
-                          'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C8F560]/50',
-                          isAdded
-                            ? 'border-[#52D6A8]/30 bg-[#52D6A8]/10 text-[#52D6A8]'
-                            : 'border-[#E85D5D]/30 bg-[#E85D5D]/12 text-[#F3A2A2] hover:border-[#E85D5D]/50 hover:bg-[#E85D5D]/20'
-                        )}
-                      >
-                        {isAdded ? (
-                          <>
-                            <Check className="h-2.5 w-2.5" />
-                            <span>У списку</span>
-                          </>
-                        ) : (
-                          <>
-                            <Plus className="h-2.5 w-2.5" />
-                            <span>Додати бракуюче</span>
-                          </>
-                        )}
-                      </button>
-                    )}
-                  </div>
-                }
-              />
-            );
-          })}
+          {/* OR (Choice Group) Blocks */}
+          {grouped.orGroups.map((group) => (
+            <div
+              key={`or-${group.groupKey}`}
+              className="rounded-[20px] border border-white/[0.08] bg-[#141916] p-3.5 space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#F3F6F4]">
+                  Оберіть 1 із ({group.label})
+                </span>
+                <span
+                  className={cn(
+                    'rounded-full border px-2 py-0.5 text-[10px] font-semibold',
+                    group.hasEnough
+                      ? 'border-[#52D6A8]/30 bg-[#52D6A8]/10 text-[#52D6A8]'
+                      : group.isOptional
+                      ? 'border-white/[0.08] bg-[#181E1B] text-[#A8B5AE]'
+                      : 'border-[#E85D5D]/30 bg-[#E85D5D]/10 text-[#F3A2A2]'
+                  )}
+                >
+                  {group.hasEnough ? 'Готово' : group.isOptional ? 'Опційно' : 'Бракує'}
+                </span>
+              </div>
+
+              <div className="space-y-2">
+                {group.options.map((opt, idx) => {
+                  const dotColor = opt.hasEnough ? '#52D6A8' : '#E85D5D';
+                  return (
+                    <div
+                      key={`opt-${group.groupKey}-${opt.id || opt.productId || opt.productName}-${idx}`}
+                      className="flex items-center justify-between gap-3 rounded-2xl border border-white/[0.06] bg-[#181E1B]/75 px-3 py-2.5"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{
+                            backgroundColor: dotColor,
+                            boxShadow: `0 0 8px ${dotColor}55`,
+                          }}
+                          aria-hidden="true"
+                        />
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-medium text-[#F3F6F4]">
+                            {opt.productName}
+                          </div>
+                          <div className="text-[11px] text-[#7E8B84] tabular-nums">
+                            Є: {opt.availableQuantity} {opt.unit}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="shrink-0 text-xs font-semibold text-[#D7DFDA] tabular-nums">
+                        {opt.requiredQuantity} {opt.unit}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+
+          {/* Optional Block */}
+          {grouped.optionalStandalone.length > 0 && (
+            <div className="space-y-2">
+              <div className="flex items-center gap-2 px-1">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-[#7E8B84]">
+                  Додатково (опційно)
+                </span>
+                <span className="rounded-full border border-white/[0.08] bg-[#141916] px-2 py-0.5 text-[10px] font-medium text-[#7E8B84]">
+                  Опційно
+                </span>
+              </div>
+              <div className="space-y-2">
+                {grouped.optionalStandalone.map((ing, idx) => (
+                  <IngredientRow
+                    key={`opt-standalone-${ing.id || ing.productId || ing.productName}-${idx}`}
+                    ing={ing}
+                    isOptionalBadge
+                  />
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </section>

@@ -22,6 +22,67 @@ namespace Ediens.Api.Data.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Ediens.Api.Entities.DailyNutritionSummary", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly>("Date")
+                        .HasColumnType("date");
+
+                    b.Property<int>("MealsCount")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("TargetCalories")
+                        .HasPrecision(8, 2)
+                        .HasColumnType("numeric(8,2)");
+
+                    b.Property<decimal>("TargetCarbs")
+                        .HasPrecision(7, 2)
+                        .HasColumnType("numeric(7,2)");
+
+                    b.Property<decimal>("TargetFat")
+                        .HasPrecision(7, 2)
+                        .HasColumnType("numeric(7,2)");
+
+                    b.Property<decimal>("TargetProtein")
+                        .HasPrecision(7, 2)
+                        .HasColumnType("numeric(7,2)");
+
+                    b.Property<decimal>("TotalCalories")
+                        .HasPrecision(8, 2)
+                        .HasColumnType("numeric(8,2)");
+
+                    b.Property<decimal>("TotalCarbs")
+                        .HasPrecision(7, 2)
+                        .HasColumnType("numeric(7,2)");
+
+                    b.Property<decimal>("TotalFat")
+                        .HasPrecision(7, 2)
+                        .HasColumnType("numeric(7,2)");
+
+                    b.Property<decimal>("TotalProtein")
+                        .HasPrecision(7, 2)
+                        .HasColumnType("numeric(7,2)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "Date")
+                        .IsUnique()
+                        .HasDatabaseName("uq_daily_nutrition_summaries_user_date");
+
+                    b.ToTable("daily_nutrition_summaries", (string)null);
+                });
+
             modelBuilder.Entity("Ediens.Api.Entities.Household", b =>
                 {
                     b.Property<Guid>("Id")
@@ -215,6 +276,9 @@ namespace Ediens.Api.Data.Migrations
                         .HasPrecision(6, 2)
                         .HasColumnType("numeric(6,2)");
 
+                    b.Property<Guid?>("HouseholdId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid?>("IdempotencyKey")
                         .HasColumnType("uuid");
 
@@ -232,10 +296,24 @@ namespace Ediens.Api.Data.Migrations
                         .HasPrecision(6, 2)
                         .HasColumnType("numeric(6,2)");
 
+                    b.Property<decimal?>("Servings")
+                        .HasPrecision(8, 2)
+                        .HasColumnType("numeric(8,2)");
+
+                    b.Property<Guid?>("SourceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("SourceType")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
                     b.Property<Guid>("UserId")
                         .HasColumnType("uuid");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("HouseholdId")
+                        .HasDatabaseName("idx_meal_logs_household");
 
                     b.HasIndex("UserId", "IdempotencyKey")
                         .IsUnique()
@@ -387,6 +465,9 @@ namespace Ediens.Api.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<string>("ChosenIngredientsJson")
+                        .HasColumnType("jsonb");
+
                     b.Property<DateTime>("CreatedAt")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("timestamp with time zone")
@@ -423,6 +504,94 @@ namespace Ediens.Api.Data.Migrations
                         .HasDatabaseName("idx_planned_recipes_household_recipe");
 
                     b.ToTable("planned_recipes", (string)null);
+                });
+
+            modelBuilder.Entity("Ediens.Api.Entities.PreparedDish", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("CaloriesPerServing")
+                        .HasPrecision(7, 2)
+                        .HasColumnType("numeric(7,2)");
+
+                    b.Property<decimal>("CarbsPerServing")
+                        .HasPrecision(6, 2)
+                        .HasColumnType("numeric(6,2)");
+
+                    b.Property<string>("ChosenIngredientsJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<decimal>("FatPerServing")
+                        .HasPrecision(6, 2)
+                        .HasColumnType("numeric(6,2)");
+
+                    b.Property<Guid>("HouseholdId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<DateTime>("PreparedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.Property<Guid?>("PreparedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("ProteinPerServing")
+                        .HasPrecision(6, 2)
+                        .HasColumnType("numeric(6,2)");
+
+                    b.Property<Guid?>("RecipeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("RemainingServings")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("TotalServings")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.Property<uint>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PreparedByUserId");
+
+                    b.HasIndex("RecipeId");
+
+                    b.HasIndex("HouseholdId", "RemainingServings")
+                        .HasDatabaseName("idx_prepared_dishes_household_active")
+                        .HasFilter("\"RemainingServings\" > 0");
+
+                    b.ToTable("prepared_dishes", null, t =>
+                        {
+                            t.HasCheckConstraint("chk_prepared_dishes_remaining_servings", "\"RemainingServings\" >= 0 AND \"RemainingServings\" <= \"TotalServings\"");
+
+                            t.HasCheckConstraint("chk_prepared_dishes_total_servings", "\"TotalServings\" > 0");
+                        });
                 });
 
             modelBuilder.Entity("Ediens.Api.Entities.Product", b =>
@@ -543,8 +712,16 @@ namespace Ediens.Api.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<string>("GroupLabel")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
                     b.Property<bool>("IsOptional")
                         .HasColumnType("boolean");
+
+                    b.Property<string>("OptionGroupKey")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
 
                     b.Property<Guid>("ProductId")
                         .HasColumnType("uuid");
@@ -555,6 +732,11 @@ namespace Ediens.Api.Data.Migrations
 
                     b.Property<Guid>("RecipeId")
                         .HasColumnType("uuid");
+
+                    b.Property<int>("SortOrder")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0);
 
                     b.Property<string>("Unit")
                         .IsRequired()
@@ -568,6 +750,9 @@ namespace Ediens.Api.Data.Migrations
 
                     b.HasIndex("RecipeId")
                         .HasDatabaseName("idx_recipe_ingredients_recipe");
+
+                    b.HasIndex("RecipeId", "OptionGroupKey")
+                        .HasDatabaseName("idx_recipe_ingredients_recipe_group");
 
                     b.ToTable("recipe_ingredients", (string)null);
                 });
@@ -799,13 +984,31 @@ namespace Ediens.Api.Data.Migrations
                     b.Navigation("Product");
                 });
 
+            modelBuilder.Entity("Ediens.Api.Entities.DailyNutritionSummary", b =>
+                {
+                    b.HasOne("Ediens.Api.Entities.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("Ediens.Api.Entities.MealLog", b =>
                 {
+                    b.HasOne("Ediens.Api.Entities.Household", "Household")
+                        .WithMany()
+                        .HasForeignKey("HouseholdId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("Ediens.Api.Entities.User", "User")
                         .WithMany("MealLogs")
                         .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.Navigation("Household");
 
                     b.Navigation("User");
                 });
@@ -855,6 +1058,31 @@ namespace Ediens.Api.Data.Migrations
                         .IsRequired();
 
                     b.Navigation("Household");
+
+                    b.Navigation("Recipe");
+                });
+
+            modelBuilder.Entity("Ediens.Api.Entities.PreparedDish", b =>
+                {
+                    b.HasOne("Ediens.Api.Entities.Household", "Household")
+                        .WithMany()
+                        .HasForeignKey("HouseholdId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Ediens.Api.Entities.User", "PreparedByUser")
+                        .WithMany()
+                        .HasForeignKey("PreparedByUserId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Ediens.Api.Entities.Recipe", "Recipe")
+                        .WithMany()
+                        .HasForeignKey("RecipeId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Household");
+
+                    b.Navigation("PreparedByUser");
 
                     b.Navigation("Recipe");
                 });

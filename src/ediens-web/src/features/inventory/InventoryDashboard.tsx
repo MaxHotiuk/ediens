@@ -3,23 +3,29 @@ import {
   InventoryItem,
   StorageLocation,
   CreateInventoryItemRequest,
+  HouseholdMember,
 } from '../../types/api';
+import type { DirectProductTarget, EatConfirmPayload } from '../../types/modals';
 import { ediensApi, getActiveHouseholdId, EdiensApiError } from '../../api/client';
+import { useAuth } from '../auth/AuthContext';
+import { isHouseholdGuest } from '../household/householdRoles';
 import { InventoryItemCard } from './InventoryItemCard';
 import { AddInventoryModal } from './AddInventoryModal';
 import { EditInventoryModal } from './EditInventoryModal';
+import { EatModal } from '../consumption/EatModal';
 import { ConflictResolutionModal } from '../../components/ui/ConflictResolutionModal';
 import { Button } from '../../components/ui/Button';
-import { FilterChip } from '../../components/ui/Badge';
-import { PillSearchInput, Select } from '../../components/ui/Input';
+import { PillSearchInput } from '../../components/ui/Input';
 import { Card, CardContent } from '../../components/ui/Card';
 import { cn } from '../../lib/utils';
 import {
   Plus,
+  LayoutGrid,
   Refrigerator,
   Archive,
   Snowflake,
   RefreshCw,
+  ArrowUpDown,
 } from 'lucide-react';
 
 export interface InventoryDashboardProps {
@@ -28,18 +34,39 @@ export interface InventoryDashboardProps {
 }
 
 type FreshnessFilter = 'ALL' | 'CRITICAL' | 'EXPIRING_SOON' | 'FRESH' | 'EXPIRED';
+type InventorySortBy = 'EXPIRY' | 'NAME' | 'QUANTITY';
+
+const SORT_LABELS: Record<InventorySortBy, string> = {
+  EXPIRY: 'Спочатку спливаючі',
+  NAME: 'За назвою (А–Я)',
+  QUANTITY: 'За кількістю',
+};
+
+const SORT_ORDER: InventorySortBy[] = ['EXPIRY', 'NAME', 'QUANTITY'];
 
 const INVENTORY_EVENT_SOURCE = 'inventory-dashboard';
 
+type InventoryItemWithNutrition = InventoryItem & {
+  caloriesPer100g?: number;
+  proteinPer100g?: number;
+  fatPer100g?: number;
+  carbsPer100g?: number;
+};
+
 export function InventoryDashboard({ householdId, onShowToast }: InventoryDashboardProps) {
+  const { user } = useAuth();
   const [items, setItems] = useState<InventoryItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [selectedLocation, setSelectedLocation] = useState<StorageLocation | 'All'>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [freshnessFilter, setFreshnessFilter] = useState<FreshnessFilter>('ALL');
-  const [sortBy, setSortBy] = useState<'EXPIRY' | 'NAME' | 'QUANTITY'>('EXPIRY');
+  const [sortBy, setSortBy] = useState<InventorySortBy>('EXPIRY');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<InventoryItem | null>(null);
+  const [eatTarget, setEatTarget] = useState<DirectProductTarget | null>(null);
+  const [isEatSubmitting, setIsEatSubmitting] = useState(false);
+  const [householdMembers, setHouseholdMembers] = useState<HouseholdMember[]>([]);
+  const [currentUserId, setCurrentUserId] = useState<string | undefined>(user?.id);
 
   // 409 Conflict Modal State
   const [conflictItem, setConflictItem] = useState<{
@@ -84,6 +111,39 @@ export function InventoryDashboard({ householdId, onShowToast }: InventoryDashbo
   useEffect(() => {
     loadItems();
   }, [loadItems]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const hhId = resolveHouseholdId();
+
+    const loadContext = async () => {
+      if (user?.id) {
+        setCurrentUserId(user.id);
+      } else {
+        try {
+          const me = await ediensApi.auth.me();
+          if (!cancelled) setCurrentUserId(me.user.id);
+        } catch {
+          // Ignore; AuthContext handles session state
+        }
+      }
+
+      if (!hhId) return;
+      try {
+        const members = await ediensApi.households.getMembers(hhId);
+        if (!cancelled) {
+          setHouseholdMembers(members.filter((m) => !isHouseholdGuest(m.role)));
+        }
+      } catch {
+        // Non-fatal; EatModal handles empty members fallback
+      }
+    };
+
+    loadContext();
+    return () => {
+      cancelled = true;
+    };
+  }, [resolveHouseholdId, user?.id]);
 
   useEffect(() => {
     const handleInventoryRefresh = (event: Event) => {
@@ -278,6 +338,96 @@ export function InventoryDashboard({ householdId, onShowToast }: InventoryDashbo
     await loadItems();
   };
 
+  const handleOpenEatModal = useCallback(async (item: InventoryItem) => {
+    const enriched = item as InventoryItemWithNutrition;
+    const initialTarget: DirectProductTarget = {
+      kind: 'direct-product',
+      inventoryItemId: item.id,
+      productId: item.productId ?? null,
+      productName: item.productName,
+      availableQuantity: item.quantity,
+      unit: item.unit,
+      caloriesPer100g: enriched.caloriesPer100g ?? 0,
+      proteinPer100g: enriched.proteinPer100g ?? 0,
+      fatPer100g: enriched.fatPer100g ?? 0,
+      carbsPer100g: enriched.carbsPer100g ?? 0,
+    };
+    setEatTarget(initialTarget);
+
+    if (enriched.caloriesPer100g === undefined) {
+      try {
+        const results = await ediensApi.products.search(item.productName, 5);
+        const match =
+          results.find((p) => item.productId && p.id === item.productId) ||
+          results.find(
+            (p) => p.name.trim().toLowerCase() === item.productName.trim().toLowerCase()
+          );
+        if (match) {
+          setEatTarget((prev) => {
+            if (!prev || prev.inventoryItemId !== item.id) return prev;
+            return {
+              ...prev,
+              productId: prev.productId ?? match.id,
+              caloriesPer100g: match.caloriesPer100g,
+              proteinPer100g: match.proteinPer100g,
+              fatPer100g: match.fatPer100g,
+              carbsPer100g: match.carbsPer100g,
+            };
+          });
+        }
+      } catch {
+        // Best-effort nutrition lookup; keep defaults
+      }
+    }
+  }, []);
+
+  const handleConfirmEat = useCallback(
+    async (payload: EatConfirmPayload) => {
+      if (payload.target.kind !== 'direct-product') return;
+      const target = payload.target;
+      const hhId = resolveHouseholdId();
+      setIsEatSubmitting(true);
+      try {
+        await ediensApi.meals.eat(hhId, {
+          sourceType: 'DirectProduct',
+          mealType: payload.mealType,
+          inventoryItemId: target.inventoryItemId ?? null,
+          productId: target.productId ?? null,
+          unit: target.unit,
+          deductFromStock: true,
+          quantity: payload.totalAmount,
+          consumers: payload.memberPortions.map((p) => ({
+            userId: p.userId,
+            amount: p.amount,
+          })),
+        });
+        setEatTarget(null);
+        onShowToast(
+          'Продукт спожито!',
+          `«${target.productName}» записано у щоденник та списано зі складу.`,
+          'success'
+        );
+        notifyInventoryUpdated();
+        window.dispatchEvent(new CustomEvent('ediens:macros-updated'));
+        await loadItems();
+      } catch (err: unknown) {
+        const msg =
+          err instanceof EdiensApiError
+            ? err.problem?.detail || err.message
+            : 'Не вдалося записати споживання продукту';
+        onShowToast('Помилка', msg, 'error');
+      } finally {
+        setIsEatSubmitting(false);
+      }
+    },
+    [resolveHouseholdId, onShowToast, notifyInventoryUpdated, loadItems]
+  );
+
+  const cycleSortBy = () => {
+    const idx = SORT_ORDER.indexOf(sortBy);
+    setSortBy(SORT_ORDER[(idx + 1) % SORT_ORDER.length]);
+  };
+
   return (
     <div className="space-y-5 animate-fade-in">
       {/* Header & Primary Action */}
@@ -313,73 +463,74 @@ export function InventoryDashboard({ householdId, onShowToast }: InventoryDashbo
         </div>
       </div>
 
-      {/* Full-Width Pill Search */}
-      <PillSearchInput
-        placeholder="Пошук у запасах..."
-        value={searchQuery}
-        onChange={(e) => setSearchQuery(e.target.value)}
-        aria-label="Пошук у запасах"
-      />
-
-      {/* Storage Location Pills & Freshness Filter Pills */}
-      <div className="space-y-2.5">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-          <div className="flex items-center gap-2 overflow-x-auto pb-1 sm:pb-0 no-scrollbar">
-            {(
-              [
-                { id: 'All', label: 'Всі', icon: null, count: locationCounts.All },
-                {
-                  id: 'Fridge',
-                  label: 'Холодильник',
-                  icon: <Refrigerator className="h-3.5 w-3.5" />,
-                  count: locationCounts.Fridge,
-                },
-                {
-                  id: 'Freezer',
-                  label: 'Морозилка',
-                  icon: <Snowflake className="h-3.5 w-3.5" />,
-                  count: locationCounts.Freezer,
-                },
-                {
-                  id: 'Pantry',
-                  label: 'Комора',
-                  icon: <Archive className="h-3.5 w-3.5" />,
-                  count: locationCounts.Pantry,
-                },
-              ] as const
-            ).map((tab) => (
-              <FilterChip
-                key={tab.id}
-                active={selectedLocation === tab.id}
-                icon={tab.icon}
-                count={tab.count}
-                onClick={() => setSelectedLocation(tab.id)}
-              >
-                {tab.label}
-              </FilterChip>
-            ))}
-          </div>
-
-          <div className="w-full sm:w-48 shrink-0">
-            <Select
-              pill
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as 'EXPIRY' | 'NAME' | 'QUANTITY')}
-              aria-label="Сортування продуктів"
-              className="h-9 py-1.5 text-xs"
-            >
-              <option value="EXPIRY">Спочатку спливаючі</option>
-              <option value="NAME">За назвою (А–Я)</option>
-              <option value="QUANTITY">За кількістю</option>
-            </Select>
-          </div>
+      {/* Single-Row Compact Toolbar: Search (Left) + Icon-Only Filters & Sort (Right) */}
+      <div className="flex items-center gap-2 min-w-0">
+        <div className="flex-1 min-w-0">
+          <PillSearchInput
+            placeholder="Пошук у запасах..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            aria-label="Пошук у запасах"
+          />
         </div>
 
-        {/* Freshness Status Filter Strip */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-1 shrink-0 overflow-x-auto no-scrollbar">
+          {/* Storage Location Icon-Only Buttons */}
           {(
             [
-              { id: 'ALL', label: 'Всі', count: freshnessCounts.ALL, dotColor: null },
+              {
+                id: 'All',
+                label: 'Усі локації',
+                icon: <LayoutGrid className="h-4 w-4" />,
+                count: locationCounts.All,
+              },
+              {
+                id: 'Fridge',
+                label: 'Холодильник',
+                icon: <Refrigerator className="h-4 w-4" />,
+                count: locationCounts.Fridge,
+              },
+              {
+                id: 'Freezer',
+                label: 'Морозилка',
+                icon: <Snowflake className="h-4 w-4" />,
+                count: locationCounts.Freezer,
+              },
+              {
+                id: 'Pantry',
+                label: 'Комора',
+                icon: <Archive className="h-4 w-4" />,
+                count: locationCounts.Pantry,
+              },
+            ] as const
+          ).map((loc) => {
+            const isActive = selectedLocation === loc.id;
+            const labelWithCount = `${loc.label} (${loc.count})`;
+            return (
+              <button
+                key={loc.id}
+                type="button"
+                onClick={() => setSelectedLocation(loc.id)}
+                aria-label={labelWithCount}
+                title={labelWithCount}
+                aria-pressed={isActive}
+                className={cn(
+                  'h-9 w-9 rounded-full flex items-center justify-center border transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#52D6A8]/50',
+                  isActive
+                    ? 'bg-[#C8F560]/15 border-[#C8F560]/40 text-[#C8F560]'
+                    : 'bg-[#141916] border-white/[0.08] text-[#8D9B93] hover:text-[#F3F6F4] hover:border-white/[0.14]'
+                )}
+              >
+                {loc.icon}
+              </button>
+            );
+          })}
+
+          <span className="h-5 w-px bg-white/[0.08] mx-0.5 shrink-0" aria-hidden="true" />
+
+          {/* Freshness Colored-Dot Icon-Only Buttons */}
+          {(
+            [
               {
                 id: 'CRITICAL',
                 label: 'Критичні',
@@ -407,31 +558,51 @@ export function InventoryDashboard({ householdId, onShowToast }: InventoryDashbo
             ] as const
           ).map((pill) => {
             const isActive = freshnessFilter === pill.id;
+            const labelWithCount = `${pill.label} (${pill.count})`;
             return (
-              <FilterChip
+              <button
                 key={pill.id}
-                active={isActive}
-                count={pill.count}
-                icon={
-                  pill.dotColor ? (
-                    <span
-                      className={cn(
-                        'h-2 w-2 rounded-full',
-                        pill.dotColor,
-                        isActive && 'ring-1 ring-[#0A0D0B]/30'
-                      )}
-                      aria-hidden="true"
-                    />
-                  ) : undefined
-                }
-                onClick={() =>
-                  setFreshnessFilter(pill.id !== 'ALL' && isActive ? 'ALL' : pill.id)
-                }
+                type="button"
+                onClick={() => setFreshnessFilter(isActive ? 'ALL' : pill.id)}
+                aria-label={labelWithCount}
+                title={labelWithCount}
+                aria-pressed={isActive}
+                className={cn(
+                  'h-9 w-9 rounded-full flex items-center justify-center border transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#52D6A8]/50',
+                  isActive
+                    ? 'bg-[#C8F560]/15 border-[#C8F560]/40'
+                    : 'bg-[#141916] border-white/[0.08] hover:border-white/[0.14]'
+                )}
               >
-                {pill.label}
-              </FilterChip>
+                <span
+                  className={cn(
+                    'h-2.5 w-2.5 rounded-full',
+                    pill.dotColor,
+                    isActive && 'ring-2 ring-white/30'
+                  )}
+                  aria-hidden="true"
+                />
+              </button>
             );
           })}
+
+          <span className="h-5 w-px bg-white/[0.08] mx-0.5 shrink-0" aria-hidden="true" />
+
+          {/* Compact Icon-Only Sort Cycle Button */}
+          <button
+            type="button"
+            onClick={cycleSortBy}
+            aria-label={`Сортування: ${SORT_LABELS[sortBy]}`}
+            title={`Сортування: ${SORT_LABELS[sortBy]}`}
+            className={cn(
+              'h-9 w-9 rounded-full flex items-center justify-center border transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#52D6A8]/50',
+              sortBy !== 'EXPIRY'
+                ? 'bg-[#C8F560]/15 border-[#C8F560]/40 text-[#C8F560]'
+                : 'bg-[#141916] border-white/[0.08] text-[#8D9B93] hover:text-[#F3F6F4] hover:border-white/[0.14]'
+            )}
+          >
+            <ArrowUpDown className="h-4 w-4" />
+          </button>
         </div>
       </div>
 
@@ -495,6 +666,7 @@ export function InventoryDashboard({ householdId, onShowToast }: InventoryDashbo
             <InventoryItemCard
               key={item.id}
               item={item}
+              onEat={handleOpenEatModal}
               onConsume={handleConsume}
               onDelete={handleDelete}
               onEdit={(it) => setEditingItem(it)}
@@ -503,6 +675,17 @@ export function InventoryDashboard({ householdId, onShowToast }: InventoryDashbo
           ))}
         </div>
       )}
+
+      {/* Eat Direct Product Modal */}
+      <EatModal
+        isOpen={Boolean(eatTarget)}
+        onClose={() => setEatTarget(null)}
+        target={eatTarget}
+        householdMembers={householdMembers}
+        currentUserId={currentUserId}
+        isSubmitting={isEatSubmitting}
+        onConfirm={handleConfirmEat}
+      />
 
       {/* Add Modal */}
       <AddInventoryModal

@@ -153,7 +153,7 @@ export function PlannedMealsStrip({
                     onClick={() => onCookClick(item)}
                     className="text-xs"
                   >
-                    Приготувати
+                    Зʼїсти
                   </Button>
                 </div>
               </div>

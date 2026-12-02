@@ -32,6 +32,8 @@ public static class DatabaseSeeder
     public static readonly Guid BroccoliProductId = Guid.Parse("0192e2b1-0000-7000-8000-000000000014");
     public static readonly Guid PastaProductId = Guid.Parse("0192e2b1-0000-7000-8000-000000000015");
     public static readonly Guid TomatoProductId = Guid.Parse("0192e2b1-0000-7000-8000-000000000016");
+    public static readonly Guid AppleProductId = Guid.Parse("0192e2b1-0000-7000-8000-000000000017");
+    public static readonly Guid HoneyProductId = Guid.Parse("0192e2b1-0000-7000-8000-000000000018");
 
     public static readonly Guid ChickenDinnerRecipeId = Guid.Parse("0192e2b8-1234-7111-9988-bbccddeeff00");
     public static readonly Guid OatmealBananaRecipeId = Guid.Parse("0192e2b8-1234-7111-9988-bbccddeeff01");
@@ -40,6 +42,7 @@ public static class DatabaseSeeder
     public static readonly Guid SalmonRiceRecipeId = Guid.Parse("0192e2b8-1234-7111-9988-bbccddeeff04");
     public static readonly Guid ChickenPastaRecipeId = Guid.Parse("0192e2b8-1234-7111-9988-bbccddeeff05");
     public static readonly Guid BuckwheatBowlRecipeId = Guid.Parse("0192e2b8-1234-7111-9988-bbccddeeff06");
+    public static readonly Guid CustomOatmealRecipeId = Guid.Parse("0192e2b8-1234-7111-9988-bbccddeeff07");
 
     public static async Task SeedAsync(EdiensDbContext db, IPasswordHashingService? passwordHasher = null)
     {
@@ -311,6 +314,28 @@ public static class DatabaseSeeder
                 CarbsPer100g = 3.9m,
                 CreatedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow
+            },
+            new Product
+            {
+                Id = AppleProductId,
+                Name = "Яблуко свіже",
+                CaloriesPer100g = 52.0m,
+                ProteinPer100g = 0.3m,
+                FatPer100g = 0.2m,
+                CarbsPer100g = 13.8m,
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow
+            },
+            new Product
+            {
+                Id = HoneyProductId,
+                Name = "Мед натуральний",
+                CaloriesPer100g = 304.0m,
+                ProteinPer100g = 0.3m,
+                FatPer100g = 0.0m,
+                CarbsPer100g = 82.4m,
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow
             }
         };
 
@@ -506,6 +531,92 @@ public static class DatabaseSeeder
             }
         }
 
+        // 5.2 Рецепт із демонстрацією AND / OR-групи / Optional інгредієнтів
+        if (!await db.Recipes.AnyAsync(r => r.Id == CustomOatmealRecipeId))
+        {
+            var customOatmeal = new Recipe
+            {
+                Id = CustomOatmealRecipeId,
+                Title = "Вівсянка на вибір з фруктами та медом",
+                Instructions = "1. Зварити вівсяні пластівці на молоці 5–7 хвилин. 2. Додати банан або яблуко на вибір. 3. За бажанням полити медом.",
+                TotalCalories = 407.0m,
+                TotalProtein = 13.9m,
+                TotalFat = 8.9m,
+                TotalCarbs = 69.4m,
+                PrepTimeMinutes = 10,
+                HouseholdId = null,
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow
+            };
+
+            db.Recipes.Add(customOatmeal);
+            await db.SaveChangesAsync();
+
+            db.RecipeIngredients.AddRange(
+                new RecipeIngredient
+                {
+                    Id = Guid.NewGuid(),
+                    RecipeId = CustomOatmealRecipeId,
+                    ProductId = OatmealProductId,
+                    Quantity = 60.0m,
+                    Unit = "g",
+                    IsOptional = false,
+                    OptionGroupKey = null,
+                    GroupLabel = null,
+                    SortOrder = 0
+                },
+                new RecipeIngredient
+                {
+                    Id = Guid.NewGuid(),
+                    RecipeId = CustomOatmealRecipeId,
+                    ProductId = MilkProductId,
+                    Quantity = 200.0m,
+                    Unit = "ml",
+                    IsOptional = false,
+                    OptionGroupKey = null,
+                    GroupLabel = null,
+                    SortOrder = 1
+                },
+                new RecipeIngredient
+                {
+                    Id = Guid.NewGuid(),
+                    RecipeId = CustomOatmealRecipeId,
+                    ProductId = BananaProductId,
+                    Quantity = 100.0m,
+                    Unit = "g",
+                    IsOptional = false,
+                    OptionGroupKey = "fruit-topping",
+                    GroupLabel = "Фрукт на вибір",
+                    SortOrder = 2
+                },
+                new RecipeIngredient
+                {
+                    Id = Guid.NewGuid(),
+                    RecipeId = CustomOatmealRecipeId,
+                    ProductId = AppleProductId,
+                    Quantity = 120.0m,
+                    Unit = "g",
+                    IsOptional = false,
+                    OptionGroupKey = "fruit-topping",
+                    GroupLabel = "Фрукт на вибір",
+                    SortOrder = 3
+                },
+                new RecipeIngredient
+                {
+                    Id = Guid.NewGuid(),
+                    RecipeId = CustomOatmealRecipeId,
+                    ProductId = HoneyProductId,
+                    Quantity = 15.0m,
+                    Unit = "g",
+                    IsOptional = true,
+                    OptionGroupKey = null,
+                    GroupLabel = null,
+                    SortOrder = 4
+                }
+            );
+            await db.SaveChangesAsync();
+        }
+
     // 6. Цільові норми КБЖВ
         if (!await db.NutritionTargets.AnyAsync(t => t.UserId == OlegUserId))
         {
@@ -664,6 +775,206 @@ public static class DatabaseSeeder
                     Version = 1,
                     CreatedAt = DateTime.UtcNow.AddHours(-1),
                     UpdatedAt = DateTime.UtcNow.AddHours(-1)
+                }
+            );
+            await db.SaveChangesAsync();
+        }
+
+        // 9. Приготовані страви (Prepared Dishes)
+        if (!await db.PreparedDishes.AnyAsync(d => d.HouseholdId == MainHouseholdId))
+        {
+            var isRelational = db.Database.IsRelational();
+            var inMemoryVersion = isRelational ? 0u : 1u;
+            var preparedAt = DateTime.UtcNow.AddHours(-4);
+
+            db.PreparedDishes.Add(new PreparedDish
+            {
+                Id = Guid.Parse("0192e2b6-0000-7000-8000-000000000001"),
+                HouseholdId = MainHouseholdId,
+                RecipeId = ChickenDinnerRecipeId,
+                Name = "Куряче філе з гречкою та шпинатом",
+                TotalServings = 4,
+                RemainingServings = 3,
+                CaloriesPerServing = 520.0m,
+                ProteinPerServing = 58.0m,
+                FatPerServing = 8.5m,
+                CarbsPerServing = 48.0m,
+                ChosenIngredientsJson = "[]",
+                PreparedAt = preparedAt,
+                ExpiresAt = preparedAt.AddDays(3),
+                PreparedByUserId = OlegUserId,
+                Version = inMemoryVersion,
+                CreatedAt = preparedAt,
+                UpdatedAt = preparedAt
+            });
+            await db.SaveChangesAsync();
+        }
+
+        // 10. Історія прийомів їжі та щоденні зведення КБЖВ (MealLogs + DailyNutritionSummary)
+        if (!await db.MealLogs.AnyAsync(m => m.UserId == OlegUserId))
+        {
+            var todayUtc = DateTime.UtcNow.Date;
+            var dayMinus2 = todayUtc.AddDays(-2);
+            var dayMinus1 = todayUtc.AddDays(-1);
+            var day0 = todayUtc;
+
+            var seededMeals = new List<MealLog>
+            {
+                new()
+                {
+                    Id = Guid.Parse("0192e2b7-0000-7000-8000-000000000001"),
+                    UserId = OlegUserId,
+                    HouseholdId = MainHouseholdId,
+                    LoggedAt = dayMinus2.AddHours(8),
+                    MealType = "Breakfast",
+                    Calories = 407.0m,
+                    Protein = 13.9m,
+                    Fat = 8.9m,
+                    Carbs = 69.4m,
+                    SourceType = "Recipe",
+                    SourceId = OatmealBananaRecipeId,
+                    Servings = 1m,
+                    CreatedAt = dayMinus2.AddHours(8)
+                },
+                new()
+                {
+                    Id = Guid.Parse("0192e2b7-0000-7000-8000-000000000002"),
+                    UserId = OlegUserId,
+                    HouseholdId = MainHouseholdId,
+                    LoggedAt = dayMinus2.AddHours(13),
+                    MealType = "Lunch",
+                    Calories = 704.0m,
+                    Protein = 46.2m,
+                    Fat = 24.5m,
+                    Carbs = 72.1m,
+                    SourceType = "Recipe",
+                    SourceId = SalmonRiceRecipeId,
+                    Servings = 1m,
+                    CreatedAt = dayMinus2.AddHours(13)
+                },
+                new()
+                {
+                    Id = Guid.Parse("0192e2b7-0000-7000-8000-000000000003"),
+                    UserId = OlegUserId,
+                    HouseholdId = MainHouseholdId,
+                    LoggedAt = dayMinus1.AddHours(9),
+                    MealType = "Breakfast",
+                    Calories = 283.0m,
+                    Protein = 22.8m,
+                    Fat = 18.1m,
+                    Carbs = 8.5m,
+                    SourceType = "Recipe",
+                    SourceId = SpinachOmeletteRecipeId,
+                    Servings = 1m,
+                    CreatedAt = dayMinus1.AddHours(9)
+                },
+                new()
+                {
+                    Id = Guid.Parse("0192e2b7-0000-7000-8000-000000000004"),
+                    UserId = OlegUserId,
+                    HouseholdId = MainHouseholdId,
+                    LoggedAt = dayMinus1.AddHours(19),
+                    MealType = "Dinner",
+                    Calories = 508.0m,
+                    Protein = 48.0m,
+                    Fat = 3.5m,
+                    Carbs = 69.6m,
+                    SourceType = "Recipe",
+                    SourceId = ChickenPastaRecipeId,
+                    Servings = 1m,
+                    CreatedAt = dayMinus1.AddHours(19)
+                },
+                new()
+                {
+                    Id = Guid.Parse("0192e2b7-0000-7000-8000-000000000005"),
+                    UserId = OlegUserId,
+                    HouseholdId = MainHouseholdId,
+                    LoggedAt = day0.AddHours(8),
+                    MealType = "Breakfast",
+                    Calories = 496.0m,
+                    Protein = 45.0m,
+                    Fat = 17.5m,
+                    Carbs = 41.0m,
+                    SourceType = "Recipe",
+                    SourceId = SyrnykyBananaRecipeId,
+                    Servings = 1m,
+                    CreatedAt = day0.AddHours(8)
+                },
+                new()
+                {
+                    Id = Guid.Parse("0192e2b7-0000-7000-8000-000000000006"),
+                    UserId = OlegUserId,
+                    HouseholdId = MainHouseholdId,
+                    LoggedAt = day0.AddHours(13),
+                    MealType = "Lunch",
+                    Calories = 520.0m,
+                    Protein = 58.0m,
+                    Fat = 8.5m,
+                    Carbs = 48.0m,
+                    SourceType = "PreparedDish",
+                    SourceId = Guid.Parse("0192e2b6-0000-7000-8000-000000000001"),
+                    Servings = 1m,
+                    CreatedAt = day0.AddHours(13)
+                }
+            };
+
+            db.MealLogs.AddRange(seededMeals);
+            await db.SaveChangesAsync();
+        }
+
+        if (!await db.DailyNutritionSummaries.AnyAsync(s => s.UserId == OlegUserId))
+        {
+            var todayDate = DateOnly.FromDateTime(DateTime.UtcNow);
+            var nowUtc = DateTime.UtcNow;
+
+            db.DailyNutritionSummaries.AddRange(
+                new DailyNutritionSummary
+                {
+                    Id = Guid.NewGuid(),
+                    UserId = OlegUserId,
+                    Date = todayDate.AddDays(-2),
+                    TotalCalories = 1111.0m,
+                    TotalProtein = 60.1m,
+                    TotalFat = 33.4m,
+                    TotalCarbs = 141.5m,
+                    MealsCount = 2,
+                    TargetCalories = 2200.0m,
+                    TargetProtein = 160.0m,
+                    TargetFat = 65.0m,
+                    TargetCarbs = 240.0m,
+                    UpdatedAt = nowUtc
+                },
+                new DailyNutritionSummary
+                {
+                    Id = Guid.NewGuid(),
+                    UserId = OlegUserId,
+                    Date = todayDate.AddDays(-1),
+                    TotalCalories = 791.0m,
+                    TotalProtein = 70.8m,
+                    TotalFat = 21.6m,
+                    TotalCarbs = 78.1m,
+                    MealsCount = 2,
+                    TargetCalories = 2200.0m,
+                    TargetProtein = 160.0m,
+                    TargetFat = 65.0m,
+                    TargetCarbs = 240.0m,
+                    UpdatedAt = nowUtc
+                },
+                new DailyNutritionSummary
+                {
+                    Id = Guid.NewGuid(),
+                    UserId = OlegUserId,
+                    Date = todayDate,
+                    TotalCalories = 1016.0m,
+                    TotalProtein = 103.0m,
+                    TotalFat = 26.0m,
+                    TotalCarbs = 89.0m,
+                    MealsCount = 2,
+                    TargetCalories = 2200.0m,
+                    TargetProtein = 160.0m,
+                    TargetFat = 65.0m,
+                    TargetCarbs = 240.0m,
+                    UpdatedAt = nowUtc
                 }
             );
             await db.SaveChangesAsync();

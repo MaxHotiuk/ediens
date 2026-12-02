@@ -1,0 +1,12 @@
+{
+  "id": "R-W2-03",
+  "wave": 2,
+  "title": "Frontend Types, API Client & Shared Modal Prop Contracts",
+  "status": "IN_PROGRESS",
+  "owner": "Dev 2C",
+  "owned_paths": [
+    "src/ediens-web/src/types/**",
+    "src/ediens-web/src/api/**"
+  ],
+  "dependencies": []
+}

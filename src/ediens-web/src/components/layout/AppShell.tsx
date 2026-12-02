@@ -1,12 +1,17 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  ArrowUpRight,
   Home,
   LogOut,
   Plus,
   Refrigerator,
   ShoppingCart,
 } from 'lucide-react';
+import { ediensApi } from '../../api/client';
+import { MacroProgress } from '../../types/api';
+import { SegmentedNutritionArc } from '../viz/SegmentedNutritionArc';
+import { MacroDotSummary } from '../viz/MacroDotSummary';
 import { QuickActionSheet, QuickActionType } from './QuickActionSheet';
 
 export type AppTab = 'home' | 'inventory' | 'macros' | 'shopping';
@@ -15,6 +20,7 @@ export interface AppShellProps {
   activeTab: AppTab;
   onSelectTab: (tab: AppTab) => void;
   onQuickAction?: (action: QuickActionType) => void;
+  macroProgress?: MacroProgress | null;
   userEmail?: string | null;
   userDisplayName?: string | null;
   householdSlot?: React.ReactNode;
@@ -52,6 +58,7 @@ export function AppShell({
   activeTab,
   onSelectTab,
   onQuickAction,
+  macroProgress: macroProgressProp,
   userEmail,
   userDisplayName,
   householdSlot,
@@ -61,6 +68,57 @@ export function AppShell({
   children,
 }: AppShellProps) {
   const [isQuickSheetOpen, setIsQuickSheetOpen] = useState(false);
+  const [arcMode, setArcMode] = useState<'remaining' | 'consumed'>('remaining');
+  const [fetchedMacroProgress, setFetchedMacroProgress] = useState<MacroProgress | null>(null);
+
+  const shouldFetchProgress = macroProgressProp === undefined;
+
+  const loadMacroProgress = useCallback(async () => {
+    if (!shouldFetchProgress) return;
+    try {
+      const progress = await ediensApi.nutrition.getProgress();
+      setFetchedMacroProgress(progress);
+    } catch {
+      // Non-blocking: sidebar widget falls back to zero state if offline/unauthenticated
+    }
+  }, [shouldFetchProgress]);
+
+  useEffect(() => {
+    if (!shouldFetchProgress) return;
+
+    loadMacroProgress();
+
+    const handleRefresh = () => {
+      void loadMacroProgress();
+    };
+
+    window.addEventListener('ediens:refresh-data', handleRefresh);
+    window.addEventListener('ediens:macros-updated', handleRefresh);
+    window.addEventListener('focus', handleRefresh);
+
+    return () => {
+      window.removeEventListener('ediens:refresh-data', handleRefresh);
+      window.removeEventListener('ediens:macros-updated', handleRefresh);
+      window.removeEventListener('focus', handleRefresh);
+    };
+  }, [shouldFetchProgress, loadMacroProgress]);
+
+  const macroProgress =
+    macroProgressProp !== undefined ? macroProgressProp : fetchedMacroProgress;
+
+  const caloriesCurrent = macroProgress?.calories?.current ?? 0;
+  const caloriesTarget = macroProgress?.calories?.target ?? 0;
+  const proteinCurrent = macroProgress?.protein?.current ?? 0;
+  const carbsCurrent = macroProgress?.carbs?.current ?? 0;
+  const fatCurrent = macroProgress?.fat?.current ?? 0;
+
+  const isOverTarget = caloriesTarget > 0 && caloriesCurrent > caloriesTarget;
+  const remainingCalories = Math.max(0, Math.round(caloriesTarget - caloriesCurrent));
+  const overCalories = Math.max(0, Math.round(caloriesCurrent - caloriesTarget));
+  const progressPercent =
+    caloriesTarget > 0
+      ? Math.min(100, Math.max(0, Math.round((caloriesCurrent / caloriesTarget) * 100)))
+      : 0;
 
   const userLabel = userDisplayName || userEmail || 'Користувач';
   const userInitials = getUserInitials(userDisplayName, userEmail);
@@ -107,7 +165,7 @@ export function AppShell({
       {/* Desktop Left Floating Rail (lg+) */}
       <aside
         aria-label="Основна навігація"
-        className="hidden lg:flex lg:flex-col lg:fixed lg:inset-y-4 lg:left-4 lg:w-56 z-30 rounded-card obsidian-glass p-3.5 justify-between"
+        className="hidden lg:flex lg:flex-col lg:fixed lg:inset-y-4 lg:left-4 lg:w-64 z-30 rounded-card obsidian-glass p-3.5 justify-between gap-4 overflow-y-auto overscroll-contain"
       >
         <div className="space-y-5">
           {/* Brand Header */}
@@ -124,7 +182,7 @@ export function AppShell({
                 ēdiens
               </div>
               <div className="text-[10px] font-semibold uppercase tracking-widest text-botanical-sage mt-1">
-                KITCHEN HUB
+                КУХОННИЙ ХАБ
               </div>
             </div>
           </button>
@@ -169,11 +227,80 @@ export function AppShell({
               );
             })}
           </nav>
+
+          {/* Persistent Remaining Calories Widget */}
+          <section aria-label="Залишок калорій" className="pt-1">
+            <div className="rounded-[22px] border border-white/[0.06] bg-[#141916]/90 p-3">
+              <button
+                type="button"
+                onClick={() => onSelectTab('macros')}
+                className="w-full text-left group focus:outline-none"
+                title="Відкрити щоденник макросів"
+              >
+                <div className="flex items-center justify-between gap-2 mb-2 px-0.5">
+                  <span className="text-[10px] font-semibold uppercase tracking-widest text-botanical-sage">
+                    Залишок калорій
+                  </span>
+                  <ArrowUpRight className="h-3.5 w-3.5 text-botanical-lime opacity-80 group-hover:opacity-100 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all" />
+                </div>
+
+                <SegmentedNutritionArc
+                  current={caloriesCurrent}
+                  target={caloriesTarget}
+                  mode={arcMode}
+                  compact
+                  subtitle={
+                    caloriesTarget > 0
+                      ? `з ${Math.round(caloriesTarget).toLocaleString('uk-UA')} ккал`
+                      : 'Ціль калорій не задана'
+                  }
+                  className="border-0 bg-transparent p-0"
+                >
+                  <div className="flex justify-center">
+                    <MacroDotSummary
+                      protein={proteinCurrent}
+                      carbs={carbsCurrent}
+                      fat={fatCurrent}
+                      size="sm"
+                      className="justify-center"
+                    />
+                  </div>
+                </SegmentedNutritionArc>
+              </button>
+
+              <div className="mt-3 pt-2.5 border-t border-white/[0.06] flex items-center justify-center">
+                <div className="inline-flex w-full items-center rounded-full bg-[#0D110F] border border-white/[0.06] p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setArcMode('remaining')}
+                    className={`flex-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors ${
+                      arcMode === 'remaining'
+                        ? 'bg-[#181E1B] text-[#F3F6F4] border border-white/[0.08]'
+                        : 'text-[#7E8B84] hover:text-[#F3F6F4]'
+                    }`}
+                  >
+                    Залишок
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setArcMode('consumed')}
+                    className={`flex-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors ${
+                      arcMode === 'consumed'
+                        ? 'bg-[#181E1B] text-[#F3F6F4] border border-white/[0.08]'
+                        : 'text-[#7E8B84] hover:text-[#F3F6F4]'
+                    }`}
+                  >
+                    Спожито
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
         </div>
 
         {/* Bottom User / Logout Pill */}
         {(userEmail || userDisplayName || onLogout) && (
-          <div className="pt-3 border-t border-white/[0.06] space-y-2">
+          <div className="pt-3 border-t border-white/[0.06] space-y-2 shrink-0">
             {(userEmail || userDisplayName) && (
               <div
                 className="flex items-center gap-2.5 px-2.5 py-2 rounded-full bg-obsidian-elevated/80 border border-white/[0.05]"
@@ -206,7 +333,7 @@ export function AppShell({
       </aside>
 
       {/* Content Column */}
-      <div className="flex-1 flex flex-col lg:pl-64 min-w-0">
+      <div className="flex-1 flex flex-col lg:pl-72 min-w-0">
         {/* Mobile/Tablet Compact Top Bar (< lg) */}
         {!hideChrome && (
           <header className="lg:hidden sticky top-0 z-30 bg-obsidian-canvas/80 backdrop-blur-xl border-b border-white/[0.05]">
@@ -248,6 +375,71 @@ export function AppShell({
               </div>
             </div>
           </header>
+        )}
+
+        {/* Mobile Compact Remaining Calories Bar (< lg) */}
+        {!hideChrome && (
+          <div className="lg:hidden px-4 pt-3">
+            <button
+              type="button"
+              onClick={() => onSelectTab('macros')}
+              aria-label="Залишок калорій — відкрити макроси"
+              className="w-full rounded-2xl border border-white/[0.06] bg-[#141916]/90 px-3.5 py-2.5 text-left transition-colors hover:border-white/[0.12] active:scale-[0.995]"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex items-baseline gap-1.5 flex-wrap">
+                    <span
+                      className={`text-[11px] font-semibold uppercase tracking-wider ${
+                        isOverTarget ? 'text-[#E85D5D]' : 'text-botanical-sage'
+                      }`}
+                    >
+                      {isOverTarget ? 'Перевищено' : 'Залишок'}
+                    </span>
+                    <span className="text-sm font-bold text-botanical-mist tabular-nums">
+                      {isOverTarget ? `+${overCalories.toLocaleString('uk-UA')}` : remainingCalories.toLocaleString('uk-UA')} ккал
+                    </span>
+                    <span className="text-[11px] text-[#7E8B84] tabular-nums">
+                      {caloriesTarget > 0
+                        ? `з ${Math.round(caloriesTarget).toLocaleString('uk-UA')}`
+                        : 'ціль не задана'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <MacroDotSummary
+                    protein={proteinCurrent}
+                    carbs={carbsCurrent}
+                    fat={fatCurrent}
+                    size="sm"
+                    className="hidden sm:inline-flex"
+                  />
+                  <ArrowUpRight className="h-3.5 w-3.5 text-botanical-lime" />
+                </div>
+              </div>
+
+              <div className="mt-2 flex items-center gap-2.5">
+                <div className="h-1.5 flex-1 rounded-full bg-[#262D29] overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      isOverTarget
+                        ? 'bg-[#E85D5D]'
+                        : 'bg-gradient-to-r from-[#C8F560] to-[#52D6A8]'
+                    }`}
+                    style={{ width: `${progressPercent}%` }}
+                  />
+                </div>
+                <MacroDotSummary
+                  protein={proteinCurrent}
+                  carbs={carbsCurrent}
+                  fat={fatCurrent}
+                  size="sm"
+                  className="sm:hidden shrink-0"
+                />
+              </div>
+            </button>
+          </div>
         )}
 
         {/* Desktop Compact Top Header Bar (lg+) */}

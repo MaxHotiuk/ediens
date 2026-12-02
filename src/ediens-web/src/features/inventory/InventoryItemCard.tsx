@@ -13,10 +13,12 @@ import {
   AlertOctagon,
   MoreHorizontal,
   X,
+  Utensils,
 } from 'lucide-react';
 
 export interface InventoryItemCardProps {
   item: InventoryItem;
+  onEat?: (item: InventoryItem) => void;
   onConsume: (item: InventoryItem, delta: number) => void;
   onDelete: (item: InventoryItem, reason?: string) => void;
   onEdit?: (item: InventoryItem) => void;
@@ -108,6 +110,7 @@ function formatExpiryLabel(
 
 export function InventoryItemCard({
   item,
+  onEat,
   onConsume,
   onDelete,
   onEdit,
@@ -226,22 +229,36 @@ export function InventoryItemCard({
           </div>
         </div>
 
-        {/* Right: Quick-Deduct Trigger + Overflow Menu */}
+        {/* Right: Eat Action + Quick-Deduct Trigger + Overflow Menu */}
         <div className="flex shrink-0 items-center gap-1.5">
+          {onEat && (
+            <button
+              type="button"
+              onClick={() => onEat(item)}
+              disabled={item.quantity <= 0}
+              aria-label={`Зʼїсти ${item.productName}`}
+              title={`Зʼїсти ${item.productName}`}
+              className="inline-flex h-11 sm:h-9 items-center justify-center gap-1.5 rounded-full border border-[#C8F560]/30 bg-[#C8F560]/10 px-3 text-xs font-medium text-[#C8F560] transition-colors hover:bg-[#C8F560]/20 hover:border-[#C8F560]/50 active:scale-[0.98] disabled:opacity-40 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#52D6A8]/50"
+            >
+              <Utensils className="h-3.5 w-3.5 shrink-0" />
+              <span>Зʼїсти</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setIsConsuming((prev) => !prev)}
             aria-expanded={isConsuming}
-            aria-label={`Спожити ${item.productName}`}
+            aria-label={`Швидко списати ${item.productName}`}
+            title="Швидко списати"
             className={cn(
-              'inline-flex h-11 sm:h-9 items-center justify-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#52D6A8]/50',
+              'inline-flex h-11 w-11 sm:h-9 sm:w-9 items-center justify-center rounded-full border text-xs font-medium transition-colors active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#52D6A8]/50',
               isConsuming
                 ? 'border-[#C8F560]/45 bg-[#C8F560]/15 text-[#C8F560]'
                 : 'border-white/[0.08] bg-[#181E1B] text-[#D7DFDA] hover:border-[#C8F560]/40 hover:text-[#C8F560]'
             )}
           >
             <Minus className="h-3.5 w-3.5 shrink-0" />
-            <span>Спожити</span>
           </button>
 
           <div className="relative" ref={menuRef}>

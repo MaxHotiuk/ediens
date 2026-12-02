@@ -1,12 +1,25 @@
 import { axiosInstance, ediensApi, getActiveHouseholdId } from './client';
 import {
+  ChosenIngredientSelection,
+  CreatePlannedRecipeRequest,
   CreateProductRequest,
   MeasurementUnit,
+  PlannedRecipeIngredientStatus,
+  PlannedRecipeItem,
   ProductCatalogItem,
   Recipe,
   ShoppingListItem,
   ShoppingMeasurementUnit,
+  UpdatePlannedRecipeRequest,
 } from '../types/api';
+
+export type {
+  ChosenIngredientSelection,
+  CreatePlannedRecipeRequest,
+  PlannedRecipeIngredientStatus,
+  PlannedRecipeItem,
+  UpdatePlannedRecipeRequest,
+};
 
 // ============================================================================
 // DTO Interfaces for Recipes CRUD, Planned Recipes & Smart Shopping List
@@ -18,6 +31,9 @@ export interface RecipeIngredientInput {
   quantity: number;
   unit: MeasurementUnit;
   isOptional?: boolean;
+  optionGroupKey?: string | null;
+  groupLabel?: string | null;
+  sortOrder?: number;
   calories?: number;
   protein?: number;
   fat?: number;
@@ -40,39 +56,7 @@ export interface RecipeWithMeta extends Recipe {
   isCustom?: boolean;
 }
 
-export interface PlannedRecipeIngredientStatus {
-  productId: string;
-  productName: string;
-  quantity: number;
-  unit: MeasurementUnit | string;
-  isAvailable: boolean;
-  availableQuantity: number;
-  isOptional?: boolean;
-}
-
-export interface PlannedRecipeItem {
-  id: string;
-  householdId: string;
-  recipeId: string;
-  recipeTitle: string;
-  prepTimeMinutes: number;
-  calories: number;
-  protein: number;
-  fat: number;
-  carbs: number;
-  servings: number;
-  plannedDate?: string | null;
-  notes?: string | null;
-  ingredients: PlannedRecipeIngredientStatus[];
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface UpdatePlannedRecipePayload {
-  servings?: number;
-  plannedDate?: string | null;
-  notes?: string | null;
-}
+export type UpdatePlannedRecipePayload = UpdatePlannedRecipeRequest;
 
 export interface SmartShoppingItem {
   productId?: string | null;
@@ -203,13 +187,19 @@ export async function getPlannedRecipes(householdId?: string): Promise<PlannedRe
 export async function addPlannedRecipe(
   recipeId: string,
   servings = 1,
-  householdId?: string
+  householdId?: string,
+  chosenIngredients?: ChosenIngredientSelection[] | null
 ): Promise<PlannedRecipeItem> {
   const hid = householdId || getActiveHouseholdId();
-  const res = await axiosInstance.post<PlannedRecipeItem>(`/households/${hid}/planned-recipes`, {
+  const payload: CreatePlannedRecipeRequest = {
     recipeId,
     servings,
-  });
+    ...(chosenIngredients !== undefined ? { chosenIngredients } : {}),
+  };
+  const res = await axiosInstance.post<PlannedRecipeItem>(
+    `/households/${hid}/planned-recipes`,
+    payload
+  );
   return res.data;
 }
 

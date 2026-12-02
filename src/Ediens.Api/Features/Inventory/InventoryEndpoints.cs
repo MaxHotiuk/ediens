@@ -636,7 +636,11 @@ public static class InventoryEndpoints
             ETagHelper.Format(item.Version),
             status,
             days,
-            item.CreatedAt
+            item.CreatedAt,
+            item.Product?.CaloriesPer100g ?? 0m,
+            item.Product?.ProteinPer100g ?? 0m,
+            item.Product?.FatPer100g ?? 0m,
+            item.Product?.CarbsPer100g ?? 0m
         );
     }
 }

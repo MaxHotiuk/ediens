@@ -4,6 +4,9 @@ using Ediens.Api.Common.Errors;
 using Ediens.Api.Data;
 using Ediens.Api.Entities;
 using Ediens.Api.Features.Common;
+using Ediens.Api.Features.PreparedDishes;
+using Ediens.Api.Features.Recipes;
+using Ediens.Api.Features.ShoppingList;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -238,6 +241,7 @@ public static class MealEndpoints
                 Protein = totalProtein,
                 Fat = totalFat,
                 Carbs = totalCarbs,
+                SourceType = "Manual",
                 IdempotencyKey = idempotencyGuid,
                 CreatedAt = DateTime.UtcNow,
                 Items = logItems
@@ -245,6 +249,7 @@ public static class MealEndpoints
 
             db.MealLogs.Add(mealLog);
             await db.SaveChangesAsync(ct);
+            await UpsertDailyNutritionSummaryAsync(db, userId, logDateOnly, ct);
 
             var response = new MealLogResponse(
                 Id: mealLog.Id,
@@ -325,7 +330,11 @@ public static class MealEndpoints
                     Protein: i.Protein,
                     Fat: i.Fat,
                     Carbs: i.Carbs
-                )).ToList()
+                )).ToList(),
+                HouseholdId: m.HouseholdId,
+                SourceType: m.SourceType,
+                SourceId: m.SourceId,
+                Servings: m.Servings
             )).ToList();
 
             return Results.Ok(new MealLogListResponse(dtos));
@@ -354,13 +363,136 @@ public static class MealEndpoints
                     resourceId: id.ToString());
             }
 
+            var logDate = DateOnly.FromDateTime(mealLog.LoggedAt);
             db.MealLogs.Remove(mealLog);
             await db.SaveChangesAsync(ct);
+            await UpsertDailyNutritionSummaryAsync(db, effectiveUserId, logDate, ct);
 
             return Results.NoContent();
         })
         .WithName("DeleteMealLog")
         .WithSummary("Видалити запис прийому їжі");
+
+        // 4. POST /api/v1/households/{id}/meals/eat
+        endpoints.MapPost("/api/v1/households/{id:guid}/meals/eat", async (
+            Guid id,
+            EatMealRequest request,
+            HttpContext context,
+            EdiensDbContext db,
+            CancellationToken ct) =>
+        {
+            var currentUserId = UserContext.GetCurrentUserId(context);
+            if (!await HouseholdAccessValidator.CanMutateAsync(db, id, currentUserId, ct))
+            {
+                return EdiensResults.Forbidden(
+                    context.Request.Path,
+                    "Only Owner or Member can log meal consumption in this household.");
+            }
+
+            var normalizedSourceType = NormalizeSourceType(request.SourceType);
+            if (normalizedSourceType == null)
+            {
+                return EdiensResults.ValidationProblem(
+                    context.Request.Path,
+                    errors: new Dictionary<string, string[]>
+                    {
+                        ["sourceType"] = [$"SourceType '{request.SourceType}' is invalid. Permitted: PreparedDish, Recipe, DirectProduct."]
+                    });
+            }
+
+            var normalizedMealType = ValidMealTypes.FirstOrDefault(
+                t => string.Equals(t, request.MealType?.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (normalizedMealType == null)
+            {
+                return EdiensResults.ValidationProblem(
+                    context.Request.Path,
+                    errors: new Dictionary<string, string[]>
+                    {
+                        ["mealType"] = [$"MealType '{request.MealType}' is invalid. Permitted: Breakfast, Lunch, Dinner, Snack."]
+                    });
+            }
+
+            // Strict Household Member Split Validation
+            var consumers = (request.Consumers == null || request.Consumers.Count == 0)
+                ? new List<MealConsumerInput> { new(currentUserId, request.Quantity ?? 1m) }
+                : request.Consumers;
+
+            if (consumers.Any(c => c.Amount <= 0m))
+            {
+                return EdiensResults.ValidationProblem(
+                    context.Request.Path,
+                    errors: new Dictionary<string, string[]>
+                    {
+                        ["consumers"] = ["Each consumer amount must be greater than 0."]
+                    });
+            }
+
+            if (consumers.Select(c => c.UserId).Distinct().Count() != consumers.Count)
+            {
+                return EdiensResults.ValidationProblem(
+                    context.Request.Path,
+                    errors: new Dictionary<string, string[]>
+                    {
+                        ["consumers"] = ["Duplicate userId in consumers is not allowed."]
+                    });
+            }
+
+            var consumerIds = consumers.Select(c => c.UserId).ToList();
+            var memberRoles = await db.HouseholdMembers
+                .AsNoTracking()
+                .Where(m => m.HouseholdId == id && consumerIds.Contains(m.UserId))
+                .ToDictionaryAsync(m => m.UserId, m => m.Role, ct);
+
+            foreach (var c in consumers)
+            {
+                if (!memberRoles.TryGetValue(c.UserId, out var role) ||
+                    (!string.Equals(role, HouseholdAccessValidator.RoleOwner, StringComparison.OrdinalIgnoreCase) &&
+                     !string.Equals(role, HouseholdAccessValidator.RoleMember, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return EdiensResults.Forbidden(
+                        context.Request.Path,
+                        $"User '{c.UserId}' is not an Owner or Member of household '{id}'.");
+                }
+            }
+
+            var now = DateTime.UtcNow;
+            var effectiveLoggedAt = !request.LoggedAt.HasValue || request.LoggedAt.Value == default
+                ? now
+                : (request.LoggedAt.Value.Kind == DateTimeKind.Unspecified
+                    ? DateTime.SpecifyKind(request.LoggedAt.Value, DateTimeKind.Utc)
+                    : request.LoggedAt.Value.ToUniversalTime());
+
+            Guid? idempotencyGuid = null;
+            if (context.Request.Headers.TryGetValue("Idempotency-Key", out var ikeyHeader) &&
+                Guid.TryParse(ikeyHeader.FirstOrDefault(), out var parsedIkey))
+            {
+                idempotencyGuid = parsedIkey;
+            }
+
+            var (txError, response) = await ExecuteInTransactionAsync(db, ct, async () =>
+            {
+                return normalizedSourceType switch
+                {
+                    "PreparedDish" => await EatFromPreparedDishAsync(
+                        db, id, request, normalizedMealType, effectiveLoggedAt, idempotencyGuid, consumers, context.Request.Path, now, ct),
+                    "Recipe" => await EatFromRecipeAsync(
+                        db, id, currentUserId, request, normalizedMealType, effectiveLoggedAt, idempotencyGuid, consumers, context.Request.Path, now, ct),
+                    "DirectProduct" => await EatFromDirectProductAsync(
+                        db, id, request, normalizedMealType, effectiveLoggedAt, idempotencyGuid, consumers, context.Request.Path, now, ct),
+                    _ => (EdiensResults.ValidationProblem(context.Request.Path, errors: new Dictionary<string, string[]> { ["sourceType"] = ["Invalid sourceType."] }), null)
+                };
+            });
+
+            if (txError != null)
+            {
+                return txError;
+            }
+
+            return Results.Ok(response);
+        })
+        .WithTags("Nutrition")
+        .WithName("EatMeal")
+        .WithSummary("Спожити готову страву, рецепт або продукт із розподілом між учасниками домогосподарства");
 
         return endpoints;
     }
@@ -394,5 +526,645 @@ public static class MealEndpoints
         if (carbs.HasValue && carbs.Value < 0) errors["carbs"] = ["Carbs cannot be negative."];
 
         return errors;
+    }
+
+    private static string? NormalizeSourceType(string? sourceType) =>
+        (sourceType ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "prepareddish" => "PreparedDish",
+            "recipe" => "Recipe",
+            "directproduct" => "DirectProduct",
+            _ => null
+        };
+
+    private static async Task<(IResult? ErrorResult, EatMealResponse? Response)> EatFromPreparedDishAsync(
+        EdiensDbContext db,
+        Guid householdId,
+        EatMealRequest request,
+        string mealType,
+        DateTime loggedAt,
+        Guid? idempotencyKey,
+        List<MealConsumerInput> consumers,
+        PathString requestPath,
+        DateTime now,
+        CancellationToken ct)
+    {
+        if (!request.PreparedDishId.HasValue)
+        {
+            return (
+                EdiensResults.ValidationProblem(
+                    requestPath,
+                    errors: new Dictionary<string, string[]>
+                    {
+                        ["preparedDishId"] = ["PreparedDishId is required when sourceType is PreparedDish."]
+                    }),
+                null);
+        }
+
+        var dish = await db.PreparedDishes
+            .FirstOrDefaultAsync(d => d.Id == request.PreparedDishId.Value && d.HouseholdId == householdId, ct);
+
+        if (dish == null)
+        {
+            return (
+                EdiensResults.NotFound(
+                    requestPath,
+                    $"Prepared dish with ID '{request.PreparedDishId.Value}' was not found.",
+                    resourceType: "PreparedDish",
+                    resourceId: request.PreparedDishId.Value.ToString()),
+                null);
+        }
+
+        var totalServings = consumers.Sum(c => c.Amount);
+        if (totalServings > dish.RemainingServings)
+        {
+            return (
+                EdiensResults.InsufficientInventory(
+                    requestPath,
+                    $"Requested {totalServings} servings of '{dish.Name}', but only {dish.RemainingServings} remaining.",
+                    dish.RecipeId ?? dish.Id,
+                    (int)Math.Ceiling(totalServings),
+                    []),
+                null);
+        }
+
+        var consumedServingsInt = (int)Math.Ceiling(totalServings);
+        dish.RemainingServings -= consumedServingsInt;
+        dish.UpdatedAt = now;
+
+        if (dish.RemainingServings <= 0)
+        {
+            dish.RemainingServings = 0;
+            db.PreparedDishes.Remove(dish);
+        }
+        else if (!db.Database.IsRelational())
+        {
+            dish.Version += 1;
+        }
+
+        var logs = consumers.Select(c => new MealLog
+        {
+            Id = Guid.NewGuid(),
+            UserId = c.UserId,
+            HouseholdId = householdId,
+            MealType = mealType,
+            LoggedAt = loggedAt,
+            Calories = Math.Round(dish.CaloriesPerServing * c.Amount, 1),
+            Protein = Math.Round(dish.ProteinPerServing * c.Amount, 1),
+            Fat = Math.Round(dish.FatPerServing * c.Amount, 1),
+            Carbs = Math.Round(dish.CarbsPerServing * c.Amount, 1),
+            SourceType = "PreparedDish",
+            SourceId = dish.Id,
+            Servings = c.Amount,
+            IdempotencyKey = idempotencyKey,
+            CreatedAt = now
+        }).ToList();
+
+        var createdResponses = await FinalizeLogsAndSummariesAsync(db, logs, loggedAt, ct);
+
+        return (
+            null,
+            new EatMealResponse(
+                SourceType: "PreparedDish",
+                SourceId: dish.Id,
+                HouseholdId: householdId,
+                MealType: mealType,
+                LoggedAt: loggedAt,
+                RemainingServings: dish.RemainingServings,
+                DeductedBatches: [],
+                CreatedLogs: createdResponses
+            ));
+    }
+
+    private static async Task<(IResult? ErrorResult, EatMealResponse? Response)> EatFromRecipeAsync(
+        EdiensDbContext db,
+        Guid householdId,
+        Guid currentUserId,
+        EatMealRequest request,
+        string mealType,
+        DateTime loggedAt,
+        Guid? idempotencyKey,
+        List<MealConsumerInput> consumers,
+        PathString requestPath,
+        DateTime now,
+        CancellationToken ct)
+    {
+        if (!request.RecipeId.HasValue)
+        {
+            return (
+                EdiensResults.ValidationProblem(
+                    requestPath,
+                    errors: new Dictionary<string, string[]>
+                    {
+                        ["recipeId"] = ["RecipeId is required when sourceType is Recipe."]
+                    }),
+                null);
+        }
+
+        var recipe = await db.Recipes
+            .Include(r => r.Ingredients)
+            .ThenInclude(i => i.Product)
+            .FirstOrDefaultAsync(r => r.Id == request.RecipeId.Value, ct);
+
+        if (recipe == null)
+        {
+            return (
+                EdiensResults.NotFound(
+                    requestPath,
+                    $"Recipe with ID '{request.RecipeId.Value}' was not found.",
+                    resourceType: "Recipe",
+                    resourceId: request.RecipeId.Value.ToString()),
+                null);
+        }
+
+        if (recipe.HouseholdId.HasValue && recipe.HouseholdId.Value != householdId)
+        {
+            return (
+                EdiensResults.Forbidden(
+                    requestPath,
+                    "You do not have access to this household recipe."),
+                null);
+        }
+
+        var totalServings = consumers.Sum(c => c.Amount);
+        var resolvedIngredients = await PreparedDishEndpoints.ResolveRecipeIngredientsAsync(
+            db, householdId, recipe, totalServings, request.ChosenIngredients, now, ct);
+
+        var deductedBatches = new List<CookedBatchDeduction>();
+        if (request.DeductInventory)
+        {
+            var (deductError, batches) = await PreparedDishEndpoints.DeductIngredientsFefoAsync(
+                db, householdId, resolvedIngredients, totalServings, recipe.Id, recipe.Title, requestPath, now, ct);
+
+            if (deductError != null)
+            {
+                return (deductError, null);
+            }
+
+            deductedBatches = batches;
+        }
+
+        var (calPerServing, protPerServing, fatPerServing, carbsPerServing) =
+            PreparedDishEndpoints.ComputePerServingMacros(resolvedIngredients, recipe);
+
+        var logs = consumers.Select(c => new MealLog
+        {
+            Id = Guid.NewGuid(),
+            UserId = c.UserId,
+            HouseholdId = householdId,
+            MealType = mealType,
+            LoggedAt = loggedAt,
+            Calories = Math.Round(calPerServing * c.Amount, 1),
+            Protein = Math.Round(protPerServing * c.Amount, 1),
+            Fat = Math.Round(fatPerServing * c.Amount, 1),
+            Carbs = Math.Round(carbsPerServing * c.Amount, 1),
+            SourceType = "Recipe",
+            SourceId = recipe.Id,
+            Servings = c.Amount,
+            IdempotencyKey = idempotencyKey,
+            CreatedAt = now
+        }).ToList();
+
+        var createdResponses = await FinalizeLogsAndSummariesAsync(db, logs, loggedAt, ct);
+
+        if (request.DeductInventory)
+        {
+            await ShoppingListEndpoints.SyncFromPlannedInternalAsync(db, householdId, currentUserId, ct);
+        }
+
+        return (
+            null,
+            new EatMealResponse(
+                SourceType: "Recipe",
+                SourceId: recipe.Id,
+                HouseholdId: householdId,
+                MealType: mealType,
+                LoggedAt: loggedAt,
+                RemainingServings: null,
+                DeductedBatches: deductedBatches,
+                CreatedLogs: createdResponses
+            ));
+    }
+
+    private static async Task<(IResult? ErrorResult, EatMealResponse? Response)> EatFromDirectProductAsync(
+        EdiensDbContext db,
+        Guid householdId,
+        EatMealRequest request,
+        string mealType,
+        DateTime loggedAt,
+        Guid? idempotencyKey,
+        List<MealConsumerInput> consumers,
+        PathString requestPath,
+        DateTime now,
+        CancellationToken ct)
+    {
+        if (!request.InventoryItemId.HasValue && !request.ProductId.HasValue)
+        {
+            return (
+                EdiensResults.ValidationProblem(
+                    requestPath,
+                    errors: new Dictionary<string, string[]>
+                    {
+                        ["productId"] = ["Either inventoryItemId or productId is required when sourceType is DirectProduct."]
+                    }),
+                null);
+        }
+
+        Product? product;
+        InventoryItem? specificBatch = null;
+        string effectiveUnit;
+
+        if (request.InventoryItemId.HasValue)
+        {
+            specificBatch = await db.InventoryItems
+                .Include(i => i.Product)
+                .FirstOrDefaultAsync(i => i.Id == request.InventoryItemId.Value && i.HouseholdId == householdId, ct);
+
+            if (specificBatch == null)
+            {
+                return (
+                    EdiensResults.NotFound(
+                        requestPath,
+                        $"Inventory item with ID '{request.InventoryItemId.Value}' was not found.",
+                        resourceType: "InventoryItem",
+                        resourceId: request.InventoryItemId.Value.ToString()),
+                    null);
+            }
+
+            product = specificBatch.Product;
+            effectiveUnit = string.IsNullOrWhiteSpace(request.Unit) ? specificBatch.Unit : request.Unit;
+        }
+        else
+        {
+            product = await db.Products.FindAsync([request.ProductId!.Value], ct);
+            if (product == null)
+            {
+                return (
+                    EdiensResults.NotFound(
+                        requestPath,
+                        $"Product with ID '{request.ProductId.Value}' was not found.",
+                        resourceType: "Product",
+                        resourceId: request.ProductId.Value.ToString()),
+                    null);
+            }
+
+            effectiveUnit = string.IsNullOrWhiteSpace(request.Unit) ? "g" : request.Unit;
+        }
+
+        var totalAmount = consumers.Sum(c => c.Amount);
+        if (!UnitHelper.TryNormalizeToBaseUnit(effectiveUnit, totalAmount, out var baseUnit, out var totalBaseQty))
+        {
+            return (
+                EdiensResults.ValidationProblem(
+                    requestPath,
+                    errors: new Dictionary<string, string[]>
+                    {
+                        ["unit"] = [$"Unit '{effectiveUnit}' is invalid. Permitted: g, kg, ml, l, pcs."]
+                    }),
+                null);
+        }
+
+        var deductedBatches = new List<CookedBatchDeduction>();
+
+        if (specificBatch != null && request.DeductFromStock)
+        {
+            if (!UnitHelper.TryConvertQuantity(totalBaseQty, baseUnit, specificBatch.Unit, out var deductInBatchUnit))
+            {
+                return (
+                    EdiensResults.ValidationProblem(
+                        requestPath,
+                        errors: new Dictionary<string, string[]>
+                        {
+                            ["unit"] = [$"Cannot convert '{effectiveUnit}' to batch unit '{specificBatch.Unit}'."]
+                        }),
+                    null);
+            }
+
+            if (specificBatch.Quantity < deductInBatchUnit)
+            {
+                var missing = new MissingIngredientItem
+                {
+                    ProductId = product.Id,
+                    ProductName = product.Name,
+                    RequiredQuantity = Math.Round(deductInBatchUnit, 2),
+                    AvailableQuantity = Math.Round(specificBatch.Quantity, 2),
+                    Unit = specificBatch.Unit,
+                    Shortfall = Math.Round(deductInBatchUnit - specificBatch.Quantity, 2)
+                };
+
+                return (
+                    EdiensResults.InsufficientInventory(
+                        requestPath,
+                        $"Insufficient stock in batch '{specificBatch.Id}' for '{product.Name}'.",
+                        product.Id,
+                        1,
+                        [missing]),
+                    null);
+            }
+
+            deductInBatchUnit = Math.Min(specificBatch.Quantity, Math.Round(deductInBatchUnit, 4));
+            specificBatch.Quantity -= deductInBatchUnit;
+            specificBatch.UpdatedAt = now;
+
+            if (specificBatch.Quantity <= 0m)
+            {
+                specificBatch.Quantity = 0m;
+                db.InventoryItems.Remove(specificBatch);
+            }
+            else if (!db.Database.IsRelational())
+            {
+                specificBatch.Version += 1;
+            }
+
+            deductedBatches.Add(new CookedBatchDeduction(
+                BatchId: specificBatch.Id,
+                ProductName: product.Name,
+                DeductedQuantity: Math.Round(deductInBatchUnit, 2),
+                RemainingQuantity: Math.Round(specificBatch.Quantity, 2),
+                Unit: specificBatch.Unit
+            ));
+        }
+        else if (request.DeductFromStock)
+        {
+            var candidateBatches = await db.InventoryItems
+                .Where(i => i.HouseholdId == householdId && i.ProductId == product.Id && i.Quantity > 0 && i.ExpiresAt >= now)
+                .OrderBy(i => i.ExpiresAt)
+                .ThenBy(i => i.CreatedAt)
+                .ToListAsync(ct);
+
+            decimal availableInBaseUnit = 0m;
+            foreach (var batch in candidateBatches)
+            {
+                if (UnitHelper.TryConvertQuantity(batch.Quantity, batch.Unit, baseUnit, out var batchAvail))
+                {
+                    availableInBaseUnit += batchAvail;
+                }
+            }
+
+            if (availableInBaseUnit < totalBaseQty)
+            {
+                var missing = new MissingIngredientItem
+                {
+                    ProductId = product.Id,
+                    ProductName = product.Name,
+                    RequiredQuantity = Math.Round(totalBaseQty, 2),
+                    AvailableQuantity = Math.Round(availableInBaseUnit, 2),
+                    Unit = baseUnit,
+                    Shortfall = Math.Round(totalBaseQty - availableInBaseUnit, 2)
+                };
+
+                return (
+                    EdiensResults.InsufficientInventory(
+                        requestPath,
+                        $"Insufficient inventory for '{product.Name}': missing {missing.Shortfall}{missing.Unit}.",
+                        product.Id,
+                        1,
+                        [missing]),
+                    null);
+            }
+
+            decimal remainingToDeduct = totalBaseQty;
+            foreach (var batch in candidateBatches)
+            {
+                if (remainingToDeduct <= 0m) break;
+                if (batch.Quantity <= 0m) continue;
+
+                if (!UnitHelper.TryConvertQuantity(batch.Quantity, batch.Unit, baseUnit, out var batchAvailInBase) || batchAvailInBase <= 0m)
+                {
+                    continue;
+                }
+
+                decimal takeInBase = Math.Min(batchAvailInBase, remainingToDeduct);
+                if (!UnitHelper.TryConvertQuantity(takeInBase, baseUnit, batch.Unit, out var deductInBatchUnit))
+                {
+                    continue;
+                }
+
+                deductInBatchUnit = Math.Min(batch.Quantity, Math.Round(deductInBatchUnit, 4));
+                batch.Quantity -= deductInBatchUnit;
+                batch.UpdatedAt = now;
+
+                if (batch.Quantity <= 0m)
+                {
+                    batch.Quantity = 0m;
+                    db.InventoryItems.Remove(batch);
+                }
+                else if (!db.Database.IsRelational())
+                {
+                    batch.Version += 1;
+                }
+
+                remainingToDeduct -= takeInBase;
+
+                deductedBatches.Add(new CookedBatchDeduction(
+                    BatchId: batch.Id,
+                    ProductName: product.Name,
+                    DeductedQuantity: Math.Round(deductInBatchUnit, 2),
+                    RemainingQuantity: Math.Round(batch.Quantity, 2),
+                    Unit: batch.Unit
+                ));
+            }
+        }
+
+        var logs = new List<MealLog>();
+        foreach (var c in consumers)
+        {
+            UnitHelper.TryNormalizeToBaseUnit(effectiveUnit, c.Amount, out var cBaseUnit, out var cBaseQty);
+
+            decimal cCal, cProt, cFat, cCarbs;
+            if (request.Calories.HasValue && request.Calories.Value >= 0m)
+            {
+                var share = totalAmount > 0m ? c.Amount / totalAmount : 0m;
+                cCal = Math.Round(request.Calories.Value * share, 1);
+                cProt = Math.Round((request.Protein ?? 0m) * share, 1);
+                cFat = Math.Round((request.Fat ?? 0m) * share, 1);
+                cCarbs = Math.Round((request.Carbs ?? 0m) * share, 1);
+            }
+            else
+            {
+                decimal ratio = cBaseUnit == "pcs"
+                    ? cBaseQty * UnitHelper.GetPieceWeightRatio(product.Name)
+                    : cBaseQty / 100.0m;
+
+                cCal = Math.Round(product.CaloriesPer100g * ratio, 1);
+                cProt = Math.Round(product.ProteinPer100g * ratio, 1);
+                cFat = Math.Round(product.FatPer100g * ratio, 1);
+                cCarbs = Math.Round(product.CarbsPer100g * ratio, 1);
+            }
+
+            var logId = Guid.NewGuid();
+            logs.Add(new MealLog
+            {
+                Id = logId,
+                UserId = c.UserId,
+                HouseholdId = householdId,
+                MealType = mealType,
+                LoggedAt = loggedAt,
+                Calories = cCal,
+                Protein = cProt,
+                Fat = cFat,
+                Carbs = cCarbs,
+                SourceType = "DirectProduct",
+                SourceId = product.Id,
+                Servings = c.Amount,
+                IdempotencyKey = idempotencyKey,
+                CreatedAt = now,
+                Items = new List<MealLogItem>
+                {
+                    new()
+                    {
+                        Id = Guid.NewGuid(),
+                        MealLogId = logId,
+                        ProductId = product.Id,
+                        Quantity = cBaseQty,
+                        Unit = cBaseUnit,
+                        Calories = cCal,
+                        Protein = cProt,
+                        Fat = cFat,
+                        Carbs = cCarbs
+                    }
+                }
+            });
+        }
+
+        var createdResponses = await FinalizeLogsAndSummariesAsync(db, logs, loggedAt, ct);
+
+        return (
+            null,
+            new EatMealResponse(
+                SourceType: "DirectProduct",
+                SourceId: product.Id,
+                HouseholdId: householdId,
+                MealType: mealType,
+                LoggedAt: loggedAt,
+                RemainingServings: null,
+                DeductedBatches: deductedBatches,
+                CreatedLogs: createdResponses
+            ));
+    }
+
+    private static async Task<List<MealLogResponse>> FinalizeLogsAndSummariesAsync(
+        EdiensDbContext db,
+        List<MealLog> logs,
+        DateTime loggedAt,
+        CancellationToken ct)
+    {
+        db.MealLogs.AddRange(logs);
+        await db.SaveChangesAsync(ct);
+
+        var logDate = DateOnly.FromDateTime(loggedAt);
+        var summariesByUser = new Dictionary<Guid, DailyNutritionSummary>();
+
+        foreach (var uid in logs.Select(l => l.UserId).Distinct())
+        {
+            summariesByUser[uid] = await UpsertDailyNutritionSummaryAsync(db, uid, logDate, ct);
+        }
+
+        return logs.Select(l =>
+        {
+            var s = summariesByUser[l.UserId];
+            var remaining = new MacroBudgetValues(
+                Calories: Math.Round(s.TargetCalories - s.TotalCalories, 1),
+                Protein: Math.Round(s.TargetProtein - s.TotalProtein, 1),
+                Fat: Math.Round(s.TargetFat - s.TotalFat, 1),
+                Carbs: Math.Round(s.TargetCarbs - s.TotalCarbs, 1)
+            );
+
+            return new MealLogResponse(
+                Id: l.Id,
+                UserId: l.UserId,
+                MealType: l.MealType,
+                LoggedAt: l.LoggedAt,
+                Calories: l.Calories,
+                Protein: l.Protein,
+                Fat: l.Fat,
+                Carbs: l.Carbs,
+                ItemsCount: l.Items.Count,
+                RemainingBudgetToday: remaining
+            );
+        }).ToList();
+    }
+
+    internal static async Task<DailyNutritionSummary> UpsertDailyNutritionSummaryAsync(
+        EdiensDbContext db,
+        Guid userId,
+        DateOnly date,
+        CancellationToken ct)
+    {
+        var dayStart = date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+        var dayEnd = dayStart.AddDays(1);
+
+        var mealsForDay = await db.MealLogs
+            .AsNoTracking()
+            .Where(m => m.UserId == userId && m.LoggedAt >= dayStart && m.LoggedAt < dayEnd)
+            .ToListAsync(ct);
+
+        var target = await db.NutritionTargets
+            .AsNoTracking()
+            .Where(t => t.UserId == userId && t.EffectiveFrom <= date)
+            .OrderByDescending(t => t.EffectiveFrom)
+            .ThenByDescending(t => t.CreatedAt)
+            .FirstOrDefaultAsync(ct);
+
+        var targetCalories = target?.TargetCalories ?? 2200m;
+        var targetProtein = target?.TargetProtein ?? 160m;
+        var targetFat = target?.TargetFat ?? 65m;
+        var targetCarbs = target?.TargetCarbs ?? 240m;
+
+        var summary = await db.DailyNutritionSummaries
+            .FirstOrDefaultAsync(s => s.UserId == userId && s.Date == date, ct);
+
+        if (summary == null)
+        {
+            summary = new DailyNutritionSummary
+            {
+                Id = Guid.NewGuid(),
+                UserId = userId,
+                Date = date
+            };
+            db.DailyNutritionSummaries.Add(summary);
+        }
+
+        summary.TotalCalories = Math.Round(mealsForDay.Sum(m => m.Calories), 2);
+        summary.TotalProtein = Math.Round(mealsForDay.Sum(m => m.Protein), 2);
+        summary.TotalFat = Math.Round(mealsForDay.Sum(m => m.Fat), 2);
+        summary.TotalCarbs = Math.Round(mealsForDay.Sum(m => m.Carbs), 2);
+        summary.MealsCount = mealsForDay.Count;
+        summary.TargetCalories = targetCalories;
+        summary.TargetProtein = targetProtein;
+        summary.TargetFat = targetFat;
+        summary.TargetCarbs = targetCarbs;
+        summary.UpdatedAt = DateTime.UtcNow;
+
+        await db.SaveChangesAsync(ct);
+        return summary;
+    }
+
+    private static async Task<(IResult? ErrorResult, T? Result)> ExecuteInTransactionAsync<T>(
+        EdiensDbContext db,
+        CancellationToken ct,
+        Func<Task<(IResult? ErrorResult, T? Result)>> operation)
+        where T : class
+    {
+        if (!db.Database.IsRelational())
+        {
+            return await operation();
+        }
+
+        var strategy = db.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(async () =>
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            var result = await operation();
+            if (result.ErrorResult == null)
+            {
+                await transaction.CommitAsync(ct);
+            }
+            else
+            {
+                await transaction.RollbackAsync(ct);
+            }
+            return result;
+        });
     }
 }
