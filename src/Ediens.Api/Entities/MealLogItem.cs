@@ -10,8 +10,9 @@ public class MealLogItem
     public Guid MealLogId { get; set; }
     public MealLog MealLog { get; set; } = null!;
 
-    public Guid ProductId { get; set; }
-    public Product Product { get; set; } = null!;
+    public Guid? ProductId { get; set; }
+    public Product? Product { get; set; }
+    public string? CustomProductName { get; set; }
 
     public decimal Quantity { get; set; }
     public string Unit { get; set; } = "g"; // "g", "ml", "pcs"

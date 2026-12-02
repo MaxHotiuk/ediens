@@ -32,7 +32,8 @@ public record ShoppingListItemResponse(
     [property: JsonPropertyName("isPurchased")] bool IsPurchased,
     [property: JsonPropertyName("addedByUserId")] Guid? AddedByUserId,
     [property: JsonPropertyName("addedByName")] string? AddedByName,
-    [property: JsonPropertyName("updatedAt")] DateTime UpdatedAt
+    [property: JsonPropertyName("updatedAt")] DateTime UpdatedAt,
+    [property: JsonPropertyName("isImportedToInventory")] bool IsImportedToInventory = false
 );
 
 public record ShoppingListSyncResponse(

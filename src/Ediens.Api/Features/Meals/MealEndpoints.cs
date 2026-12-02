@@ -64,6 +64,8 @@ public static class MealEndpoints
             var mealLogId = Guid.NewGuid();
             var logItems = new List<MealLogItem>();
 
+            var isPhotoAi = string.Equals(request.SourceType?.Trim(), "PhotoAi", StringComparison.OrdinalIgnoreCase);
+
             foreach (var itemInput in request.Items)
             {
                 var itemErrors = ValidateMealItemInput(itemInput, request.Items.Count == 1 ? request : null);
@@ -113,7 +115,7 @@ public static class MealEndpoints
                     itemFat = Math.Round(customFat ?? 0m, 1);
                     itemCarbs = Math.Round(customCarbs ?? 0m, 1);
 
-                    if (product == null)
+                    if (product == null && !isPhotoAi)
                     {
                         decimal normRatio = normalizedUnit == "pcs"
                             ? normalizedQuantity * UnitHelper.GetPieceWeightRatio(itemInput.ProductName)
@@ -172,8 +174,9 @@ public static class MealEndpoints
                 {
                     Id = Guid.NewGuid(),
                     MealLogId = mealLogId,
-                    ProductId = product.Id,
+                    ProductId = product?.Id,
                     Product = product,
+                    CustomProductName = product == null ? itemInput.ProductName.Trim() : null,
                     Quantity = normalizedQuantity,
                     Unit = normalizedUnit,
                     Calories = itemCal,
@@ -241,7 +244,7 @@ public static class MealEndpoints
                 Protein = totalProtein,
                 Fat = totalFat,
                 Carbs = totalCarbs,
-                SourceType = "Manual",
+                SourceType = isPhotoAi ? "PhotoAi" : "Manual",
                 IdempotencyKey = idempotencyGuid,
                 CreatedAt = DateTime.UtcNow,
                 Items = logItems
@@ -323,7 +326,7 @@ public static class MealEndpoints
                 Items: m.Items.Select(i => new MealLogItemDto(
                     Id: i.Id,
                     ProductId: i.ProductId,
-                    ProductName: i.Product?.Name ?? "Продукт",
+                    ProductName: i.Product?.Name ?? i.CustomProductName ?? "Продукт",
                     Quantity: i.Quantity,
                     Unit: i.Unit,
                     Calories: i.Calories,

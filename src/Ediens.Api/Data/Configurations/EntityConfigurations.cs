@@ -230,6 +230,7 @@ public class MealLogItemConfiguration : IEntityTypeConfiguration<MealLogItem>
 
         builder.Property(e => e.Quantity).HasPrecision(10, 2).IsRequired();
         builder.Property(e => e.Unit).HasMaxLength(10).IsRequired();
+        builder.Property(e => e.CustomProductName).HasMaxLength(255);
         builder.Property(e => e.Calories).HasPrecision(7, 2).IsRequired();
         builder.Property(e => e.Protein).HasPrecision(6, 2).IsRequired();
         builder.Property(e => e.Fat).HasPrecision(6, 2).IsRequired();
@@ -243,7 +244,8 @@ public class MealLogItemConfiguration : IEntityTypeConfiguration<MealLogItem>
         builder.HasOne(e => e.Product)
             .WithMany(p => p.MealLogItems)
             .HasForeignKey(e => e.ProductId)
-            .OnDelete(DeleteBehavior.Restrict);
+            .IsRequired(false)
+            .OnDelete(DeleteBehavior.SetNull);
 
         builder.HasIndex(e => e.MealLogId).HasDatabaseName("idx_meal_log_items_parent");
     }
@@ -315,6 +317,7 @@ public class ShoppingListItemConfiguration : IEntityTypeConfiguration<ShoppingLi
         builder.Property(e => e.Quantity).HasPrecision(10, 2).IsRequired();
         builder.Property(e => e.PlannedQuantity).HasPrecision(10, 2).HasDefaultValue(0m).IsRequired();
         builder.Property(e => e.Unit).HasMaxLength(10).IsRequired();
+        builder.Property(e => e.IsImportedToInventory).HasDefaultValue(false).IsRequired();
         builder.Property(e => e.Version).HasDefaultValue(1);
         builder.Property(e => e.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
         builder.Property(e => e.UpdatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
@@ -480,5 +483,36 @@ public class DailyNutritionSummaryConfiguration : IEntityTypeConfiguration<Daily
         builder.HasIndex(e => new { e.UserId, e.Date })
             .IsUnique()
             .HasDatabaseName("uq_daily_nutrition_summaries_user_date");
+    }
+}
+
+public class ProductReceiptAliasConfiguration : IEntityTypeConfiguration<ProductReceiptAlias>
+{
+    public void Configure(EntityTypeBuilder<ProductReceiptAlias> builder)
+    {
+        builder.ToTable("product_receipt_aliases");
+        builder.HasKey(e => e.Id);
+
+        builder.Property(e => e.NormalizedReceiptText).HasMaxLength(255).IsRequired();
+        builder.Property(e => e.RawReceiptText).HasMaxLength(255).IsRequired();
+        builder.Property(e => e.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
+        builder.Property(e => e.LastUsedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+        builder.HasOne(e => e.Household)
+            .WithMany()
+            .HasForeignKey(e => e.HouseholdId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasOne(e => e.Product)
+            .WithMany()
+            .HasForeignKey(e => e.ProductId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasIndex(e => new { e.HouseholdId, e.NormalizedReceiptText })
+            .IsUnique()
+            .HasDatabaseName("uq_product_receipt_aliases_household_text");
+
+        builder.HasIndex(e => e.ProductId)
+            .HasDatabaseName("idx_product_receipt_aliases_product");
     }
 }

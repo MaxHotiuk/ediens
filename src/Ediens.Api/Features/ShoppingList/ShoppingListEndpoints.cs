@@ -100,6 +100,10 @@ public static class ShoppingListEndpoints
                                 existing.PlannedQuantity = Math.Min(existing.PlannedQuantity, change.Quantity);
                                 existing.Unit = normalizedUnit;
                                 existing.IsPurchased = change.IsPurchased;
+                                if (!change.IsPurchased)
+                                {
+                                    existing.IsImportedToInventory = false;
+                                }
                                 existing.UpdatedAt = clientTime;
                                 existing.Version += 1;
                             }
@@ -398,7 +402,7 @@ public static class ShoppingListEndpoints
                     {
                         itemsToTransfer = await db.ShoppingListItems
                             .Include(s => s.Product)
-                            .Where(s => s.HouseholdId == id && s.IsPurchased)
+                            .Where(s => s.HouseholdId == id && s.IsPurchased && !s.IsImportedToInventory)
                             .ToListAsync(ct);
                     }
 
@@ -989,7 +993,8 @@ public static class ShoppingListEndpoints
             IsPurchased: s.IsPurchased,
             AddedByUserId: s.AddedByUserId,
             AddedByName: s.AddedByUser?.DisplayName ?? s.AddedByUser?.Email,
-            UpdatedAt: s.UpdatedAt
+            UpdatedAt: s.UpdatedAt,
+            IsImportedToInventory: s.IsImportedToInventory
         );
 
     private static List<ShoppingListItemResponse> ToResponseItems(IEnumerable<ShoppingListItem> items) =>

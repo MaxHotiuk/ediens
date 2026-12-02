@@ -15,6 +15,7 @@ public class ShoppingListItem
     public decimal PlannedQuantity { get; set; }
     public string Unit { get; set; } = "g"; // "g", "ml", "pcs"
     public bool IsPurchased { get; set; }
+    public bool IsImportedToInventory { get; set; }
 
     public Guid? AddedByUserId { get; set; }
     public User? AddedByUser { get; set; }

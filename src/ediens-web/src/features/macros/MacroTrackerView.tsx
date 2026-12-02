@@ -283,6 +283,7 @@ export function MacroTrackerView({ householdId, onShowToast }: MacroTrackerViewP
           protein: mealData.protein,
           fat: mealData.fat,
           carbs: mealData.carbs,
+          sourceType: mealData.sourceType ?? 'Manual',
         };
 
         const response = await ediensApi.meals.logMeal(payload, mealData.idempotencyKey);

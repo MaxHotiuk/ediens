@@ -29,6 +29,7 @@ import {
   MacroProgress,
   MealLog,
   MealLogResponse,
+  MealPhotoAnalysisResponse,
   NutritionHistoryResponse,
   NutritionTargets,
   PreparedDishDto,
@@ -39,6 +40,9 @@ import {
   ProductCatalogItem,
   ProductListResponse,
   ProductSortBy,
+  ReceiptAnalyzeResponse,
+  ReceiptCommitRequest,
+  ReceiptCommitResponse,
   Recipe,
   RegisterRequest,
   ShoppingListItem,
@@ -787,6 +791,74 @@ export const ediensApi = {
       const res = await axiosInstance.post<TransferShoppingListResponsePayload>(
         `/households/${id}/shopping-list/transfer-to-inventory`,
         request || {}
+      );
+      return res.data;
+    },
+
+    async analyzeReceipt(
+      householdId: string,
+      images: File[]
+    ): Promise<ReceiptAnalyzeResponse> {
+      const id = resolveHouseholdId(householdId);
+      const formData = new FormData();
+      images.forEach((img) => {
+        formData.append('images', img, img.name);
+      });
+      const res = await axiosInstance.post<ReceiptAnalyzeResponse>(
+        `/households/${id}/shopping-list/receipt/analyze`,
+        formData,
+        {
+          timeout: 60000,
+          headers: {
+            'Content-Type': undefined,
+          },
+        }
+      );
+      return res.data;
+    },
+
+    async commitReceipt(
+      householdId: string,
+      request: ReceiptCommitRequest,
+      idempotencyKey?: string
+    ): Promise<ReceiptCommitResponse> {
+      const id = resolveHouseholdId(householdId);
+      const res = await axiosInstance.post<ReceiptCommitResponse>(
+        `/households/${id}/shopping-list/receipt/commit`,
+        request,
+        {
+          timeout: 30000,
+          headers: {
+            'Idempotency-Key': idempotencyKey || generateUuid(),
+          },
+        }
+      );
+      return res.data;
+    },
+  },
+
+  /**
+   * Gemini Vision AI Module
+   */
+  ai: {
+    async analyzeMealPhoto(
+      image: File,
+      hint?: string
+    ): Promise<MealPhotoAnalysisResponse> {
+      const formData = new FormData();
+      formData.append('image', image, image.name);
+      if (hint && hint.trim()) {
+        formData.append('hint', hint.trim());
+      }
+      const res = await axiosInstance.post<MealPhotoAnalysisResponse>(
+        '/ai/meals/analyze-photo',
+        formData,
+        {
+          timeout: 50000,
+          headers: {
+            'Content-Type': undefined,
+          },
+        }
       );
       return res.data;
     },

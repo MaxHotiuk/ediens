@@ -28,6 +28,7 @@ public class EdiensDbContext : DbContext
     public DbSet<PlannedRecipe> PlannedRecipes => Set<PlannedRecipe>();
     public DbSet<PreparedDish> PreparedDishes => Set<PreparedDish>();
     public DbSet<ShoppingListItem> ShoppingListItems => Set<ShoppingListItem>();
+    public DbSet<ProductReceiptAlias> ProductReceiptAliases => Set<ProductReceiptAlias>();
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
     public DbSet<IdempotencyRecord> IdempotencyRecords => Set<IdempotencyRecord>();
 
