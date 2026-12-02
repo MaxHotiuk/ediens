@@ -3,6 +3,7 @@ import { Modal } from '../../components/ui/Modal';
 import { Button } from '../../components/ui/Button';
 import { FilterChip } from '../../components/ui/Badge';
 import { Input, FormField, FormLabel, FormError } from '../../components/ui/Input';
+import { QuantityStepper } from '../../components/ui/QuantityStepper';
 import { InventoryItem, StorageLocation } from '../../types/api';
 import { ediensApi, EdiensApiError } from '../../api/client';
 import { toEndOfDayUtcIso } from '../../lib/storageHeuristics';
@@ -190,22 +191,19 @@ export function EditInventoryModal({
           <FormLabel htmlFor="edit-quantity" required>
             Точна кількість ({item.unit})
           </FormLabel>
-          <Input
+          <QuantityStepper
             id="edit-quantity"
-            pill
-            type="number"
-            step="any"
-            min="0"
+            unit={item.unit}
+            min={0}
             value={quantity}
             error={errorQuantity || undefined}
-            onChange={(e) => {
-              setQuantity(e.target.value);
+            onChange={(val) => {
+              setQuantity(val);
               if (errorQuantity) setErrorQuantity(null);
               if (submitError) setSubmitError(null);
             }}
             placeholder="0"
             suffix={item.unit}
-            className="font-mono text-base"
           />
           {parseFloat(quantity) === 0 && (
             <p className="text-[11px] text-[#EAB34B] pt-0.5">

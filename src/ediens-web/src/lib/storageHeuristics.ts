@@ -1,4 +1,36 @@
-import { MeasurementUnit, StorageLocation } from '../types/api';
+import { MeasurementUnit, ShoppingMeasurementUnit, StorageLocation } from '../types/api';
+
+export const ALL_UNIT_OPTIONS: readonly {
+  value: ShoppingMeasurementUnit;
+  shortLabel: string;
+  fullLabel: string;
+}[] = [
+  { value: 'pcs', shortLabel: 'шт', fullLabel: 'Штуки (шт)' },
+  { value: 'g', shortLabel: 'г', fullLabel: 'Грами (г)' },
+  { value: 'kg', shortLabel: 'кг', fullLabel: 'Кілограми (кг)' },
+  { value: 'ml', shortLabel: 'мл', fullLabel: 'Мілілітри (мл)' },
+  { value: 'l', shortLabel: 'л', fullLabel: 'Літри (л)' },
+];
+
+export function toCanonicalMeasurement(
+  quantity: number,
+  unit: ShoppingMeasurementUnit | string
+): { quantity: number; unit: MeasurementUnit } {
+  const normalized = unit.trim().toLowerCase();
+  if (normalized === 'kg') {
+    return { quantity: Math.round(quantity * 1000 * 100) / 100, unit: 'g' };
+  }
+  if (normalized === 'l') {
+    return { quantity: Math.round(quantity * 1000 * 100) / 100, unit: 'ml' };
+  }
+  if (normalized === 'ml') {
+    return { quantity, unit: 'ml' };
+  }
+  if (normalized === 'pcs') {
+    return { quantity, unit: 'pcs' };
+  }
+  return { quantity, unit: 'g' };
+}
 
 export interface SmartStorageDefaults {
   location: StorageLocation;

@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { DailyNutritionHistoryDto, MealLogDetailDto } from '../../types/api';
 import { Card, CardHeader, CardTitle, CardContent } from '../../components/ui/Card';
 import { Badge } from '../../components/ui/Badge';
@@ -123,6 +123,14 @@ export function MacroHistoryPanel({
     }
     return maxVal;
   }, [sortedDaysAsc]);
+
+  const chartScrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = chartScrollRef.current;
+    if (!el) return;
+    el.scrollLeft = el.scrollWidth - el.clientWidth;
+  }, [sortedDaysAsc.length, rangeDays, isLoading]);
 
   const canGoNext = selectedDate < todayStr;
 
@@ -289,10 +297,14 @@ export function MacroHistoryPanel({
                 </span>
               </div>
 
-              <div className="overflow-x-auto pb-1">
+              <div
+                ref={chartScrollRef}
+                className="overflow-x-auto pb-1"
+              >
                 <div
-                  className="grid items-end gap-1.5 min-w-[420px]"
+                  className="grid items-end gap-1.5 ml-auto"
                   style={{
+                    minWidth: `${Math.max(420, sortedDaysAsc.length * 46)}px`,
                     gridTemplateColumns: `repeat(${sortedDaysAsc.length}, minmax(0, 1fr))`,
                   }}
                 >
