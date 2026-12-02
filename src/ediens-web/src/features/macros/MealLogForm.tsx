@@ -163,8 +163,8 @@ export function MealLogForm({ onLogMeal, prefill }: MealLogFormProps) {
     }
 
     const prepared = await prepareImageForUpload(rawFile, {
-      maxDimension: 1024,
-      quality: 0.82,
+      maxDimension: 768,
+      quality: 0.75,
     });
     setPhotoFile(prepared.file);
     setPhotoPreviewUrl(prepared.previewUrl);
