@@ -369,7 +369,7 @@ export function AppShell({
       <div className="flex-1 flex flex-col lg:pl-72 min-w-0">
         {/* Mobile/Tablet Compact Top Bar (< lg) */}
         {!hideChrome && (
-          <header className="lg:hidden sticky top-0 z-30 bg-obsidian-canvas/80 backdrop-blur-xl border-b border-white/[0.05]">
+          <header className="lg:hidden sticky top-0 z-30 bg-obsidian-canvas/80 backdrop-blur-xl border-b border-white/[0.05] pt-[env(safe-area-inset-top)]">
             <div className="px-4 h-14 flex items-center justify-between gap-2.5">
               <div className="flex items-center gap-2 min-w-0">
                 <button
@@ -703,7 +703,7 @@ export function AppShell({
       {!hideChrome && (
         <nav
           aria-label="Нижня навігація"
-          className="lg:hidden fixed bottom-4 left-4 right-4 max-w-md mx-auto rounded-full obsidian-glass px-2 py-1.5 z-40 shadow-[0_14px_40px_rgba(0,0,0,0.7)]"
+          className="lg:hidden fixed bottom-[calc(1rem+env(safe-area-inset-bottom))] left-4 right-4 max-w-md mx-auto rounded-full obsidian-glass px-2 py-1.5 z-40 shadow-[0_14px_40px_rgba(0,0,0,0.7)]"
         >
           <div className="grid grid-cols-5 items-center">
             {NAV_DESTINATIONS.slice(0, 2).map(renderDockButton)}
