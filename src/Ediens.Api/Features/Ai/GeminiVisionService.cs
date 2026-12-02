@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -9,8 +10,10 @@ using Microsoft.Extensions.Options;
 
 namespace Ediens.Api.Features.Ai;
 
-public sealed class GeminiVisionService : IGeminiVisionService
+public sealed class GeminiVisionService : IGeminiVisionService, IDisposable
 {
+    private static readonly TimeSpan ModelCooldownDuration = TimeSpan.FromMinutes(2);
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNameCaseInsensitive = true,
@@ -21,56 +24,22 @@ public sealed class GeminiVisionService : IGeminiVisionService
         {
           "type": "object",
           "properties": {
-            "dishName": {
-              "type": "string",
-              "description": "Concise Ukrainian name of the meal or dish visible in the photo."
-            },
-            "quantity": {
-              "type": "number",
-              "description": "Estimated total edible portion quantity."
-            },
-            "unit": {
-              "type": "string",
-              "enum": ["g", "ml", "pcs"],
-              "description": "Measurement unit: g for solid food, ml for drinks/soups, pcs only for countable whole items."
-            },
-            "calories": {
-              "type": "number",
-              "description": "Estimated total calories (kcal) for the entire visible portion."
-            },
-            "protein": {
-              "type": "number",
-              "description": "Estimated total protein in grams."
-            },
-            "fat": {
-              "type": "number",
-              "description": "Estimated total fat in grams."
-            },
-            "carbs": {
-              "type": "number",
-              "description": "Estimated total carbohydrates in grams."
-            },
-            "confidence": {
-              "type": "string",
-              "enum": ["high", "medium", "low"],
-              "description": "Confidence in portion and macro estimation."
-            },
-            "suggestedMealType": {
-              "type": "string",
-              "enum": ["Breakfast", "Lunch", "Dinner", "Snack"],
-              "description": "Most likely meal category for this dish."
-            },
-            "assumptions": {
-              "type": "string",
-              "description": "Short Ukrainian note describing key assumptions (e.g. cooking oil, dressing, portion reference)."
-            },
+            "dishName": { "type": "string" },
+            "quantity": { "type": "number" },
+            "unit": { "type": "string", "enum": ["g", "ml", "pcs"] },
+            "calories": { "type": "number" },
+            "protein": { "type": "number" },
+            "fat": { "type": "number" },
+            "carbs": { "type": "number" },
+            "confidence": { "type": "string", "enum": ["high", "medium", "low"] },
+            "suggestedMealType": { "type": "string", "enum": ["Breakfast", "Lunch", "Dinner", "Snack"] },
+            "assumptions": { "type": "string" },
             "components": {
               "type": "array",
-              "description": "Individual visible ingredients/items that make up the meal.",
               "items": {
                 "type": "object",
                 "properties": {
-                  "name": { "type": "string", "description": "Ukrainian name of the component." },
+                  "name": { "type": "string" },
                   "quantity": { "type": "number" },
                   "unit": { "type": "string", "enum": ["g", "ml", "pcs"] },
                   "calories": { "type": "number" },
@@ -90,83 +59,28 @@ public sealed class GeminiVisionService : IGeminiVisionService
         {
           "type": "object",
           "properties": {
-            "storeName": {
-              "type": "string",
-              "description": "Supermarket or store name printed on the receipt, if visible."
-            },
+            "storeName": { "type": "string" },
             "items": {
               "type": "array",
-              "description": "All line items extracted from the receipt.",
               "items": {
                 "type": "object",
                 "properties": {
-                  "rawReceiptText": {
-                    "type": "string",
-                    "description": "Exact item text as printed on the receipt."
-                  },
-                  "isFood": {
-                    "type": "boolean",
-                    "description": "True if this is an edible food/drink/grocery ingredient; false for bags, napkins, household chemicals, discounts, totals, or non-food items."
-                  },
-                  "proposedName": {
-                    "type": "string",
-                    "description": "Clean, readable Ukrainian product name (expanded from receipt abbreviations)."
-                  },
-                  "brand": {
-                    "type": "string",
-                    "description": "Brand name if recognizable, otherwise empty string."
-                  },
-                  "barcode": {
-                    "type": "string",
-                    "description": "8-13 digit EAN barcode if printed on receipt, otherwise empty string."
-                  },
-                  "quantity": {
-                    "type": "number",
-                    "description": "Total purchased quantity normalized to the unit below (e.g. 0.642 kg -> 642 g; 2 x 0.5 l -> 1000 ml; 10 pcs -> 10 pcs)."
-                  },
-                  "unit": {
-                    "type": "string",
-                    "enum": ["g", "ml", "pcs"],
-                    "description": "Normalized base unit: g, ml, or pcs."
-                  },
-                  "matchedCatalogIndex": {
-                    "type": "integer",
-                    "description": "1-based index from CATALOG if this receipt line corresponds to an existing catalog product (even with abbreviations or minor brand/fat differences); 0 if no existing catalog product matches."
-                  },
-                  "matchedShoppingListIndex": {
-                    "type": "integer",
-                    "description": "1-based index from SHOPPING_LIST if this item fulfills an item on the active shopping list; 0 if none matches."
-                  },
-                  "matchConfidence": {
-                    "type": "string",
-                    "enum": ["high", "medium", "low"],
-                    "description": "Confidence of catalog/extraction accuracy."
-                  },
-                  "suggestedLocation": {
-                    "type": "string",
-                    "enum": ["Fridge", "Freezer", "Pantry"],
-                    "description": "Best storage location for this grocery item."
-                  },
-                  "suggestedShelfLifeDays": {
-                    "type": "integer",
-                    "description": "Typical shelf life in days from purchase date."
-                  },
-                  "caloriesPer100g": {
-                    "type": "number",
-                    "description": "Estimated kcal per 100g/100ml (important when matchedCatalogIndex is 0)."
-                  },
-                  "proteinPer100g": {
-                    "type": "number",
-                    "description": "Estimated protein grams per 100g/100ml."
-                  },
-                  "fatPer100g": {
-                    "type": "number",
-                    "description": "Estimated fat grams per 100g/100ml."
-                  },
-                  "carbsPer100g": {
-                    "type": "number",
-                    "description": "Estimated carbs grams per 100g/100ml."
-                  }
+                  "rawReceiptText": { "type": "string" },
+                  "isFood": { "type": "boolean" },
+                  "proposedName": { "type": "string" },
+                  "brand": { "type": "string" },
+                  "barcode": { "type": "string" },
+                  "quantity": { "type": "number" },
+                  "unit": { "type": "string", "enum": ["g", "ml", "pcs"] },
+                  "matchedCatalogIndex": { "type": "integer" },
+                  "matchedShoppingListIndex": { "type": "integer" },
+                  "matchConfidence": { "type": "string", "enum": ["high", "medium", "low"] },
+                  "suggestedLocation": { "type": "string", "enum": ["Fridge", "Freezer", "Pantry"] },
+                  "suggestedShelfLifeDays": { "type": "integer" },
+                  "caloriesPer100g": { "type": "number" },
+                  "proteinPer100g": { "type": "number" },
+                  "fatPer100g": { "type": "number" },
+                  "carbsPer100g": { "type": "number" }
                 },
                 "required": [
                   "rawReceiptText",
@@ -193,6 +107,10 @@ public sealed class GeminiVisionService : IGeminiVisionService
 
     private readonly GeminiSettings _settings;
     private readonly ILogger<GeminiVisionService> _logger;
+    private readonly ConcurrentDictionary<string, DateTime> _modelCooldownUntilUtc = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _clientLock = new();
+    private Client? _cachedClient;
+    private string? _cachedApiKey;
 
     public GeminiVisionService(
         IOptions<GeminiSettings> settings,
@@ -200,6 +118,32 @@ public sealed class GeminiVisionService : IGeminiVisionService
     {
         _settings = settings.Value;
         _logger = logger;
+    }
+
+    public void Dispose()
+    {
+        lock (_clientLock)
+        {
+            _cachedClient?.Dispose();
+            _cachedClient = null;
+            _cachedApiKey = null;
+        }
+    }
+
+    private Client GetOrCreateClient(string apiKey)
+    {
+        lock (_clientLock)
+        {
+            if (_cachedClient != null && string.Equals(_cachedApiKey, apiKey, StringComparison.Ordinal))
+            {
+                return _cachedClient;
+            }
+
+            _cachedClient?.Dispose();
+            _cachedClient = new Client(apiKey: apiKey);
+            _cachedApiKey = apiKey;
+            return _cachedClient;
+        }
     }
 
     public async Task<MealPhotoAnalysisResponse> AnalyzeMealPhotoAsync(
@@ -215,17 +159,14 @@ public sealed class GeminiVisionService : IGeminiVisionService
                 "GEMINI_NOT_CONFIGURED");
         }
 
-        var prompt = new StringBuilder();
-        prompt.AppendLine("Analyze this meal photo and estimate its nutritional values (calories, protein, fat, carbs) for the visible portion.");
-        prompt.AppendLine("Respond in Ukrainian for dishName, component names, and assumptions.");
-        prompt.AppendLine("Use realistic portion weight estimates based on visual cues (plate size, utensils, density).");
-        prompt.AppendLine("Ensure total calories, protein, fat, and carbs align with the sum of components.");
+        var prompt = new StringBuilder(220);
+        prompt.Append("Estimate macros for the visible meal portion. Ukrainian names/assumptions (<=1 short sentence). Max 5 main components whose macros sum to totals.");
         if (!string.IsNullOrWhiteSpace(hint))
         {
-            prompt.AppendLine($"User hint: {hint.Trim()}");
+            prompt.Append(" Hint: ").Append(hint.Trim());
         }
 
-        var parts = new List<Part>
+        var parts = new List<Part>(2)
         {
             new() { Text = prompt.ToString() },
             Part.FromBytes(image.Bytes, image.MimeType)
@@ -233,9 +174,10 @@ public sealed class GeminiVisionService : IGeminiVisionService
 
         var jsonText = await GenerateStructuredJsonAsync(
             apiKey,
-            systemInstruction: "You are an expert clinical nutritionist and food vision analyst for the Ukrainian nutrition app ēdiens. Return accurate, conservative, realistic macronutrient estimates.",
+            systemInstruction: "Food nutrition vision analyzer for Ukrainian app ēdiens. Return concise realistic JSON.",
             parts: parts,
             responseJsonSchema: MealPhotoResponseSchema,
+            maxOutputTokens: 700,
             ct: ct);
 
         try
@@ -304,60 +246,48 @@ public sealed class GeminiVisionService : IGeminiVisionService
                 "GEMINI_NOT_CONFIGURED");
         }
 
-        var prompt = new StringBuilder();
-        prompt.AppendLine("Extract all line items from the provided grocery receipt image(s).");
-        prompt.AppendLine("Rules:");
-        prompt.AppendLine("1. Expand Ukrainian/Russian/English supermarket abbreviations into clean Ukrainian product names (e.g. 'МОЛ СЕЛЯНСЬКЕ 2,5% 900Г' -> 'Молоко Селянське 2.5%').");
-        prompt.AppendLine("2. Mark non-food lines (plastic bags/пакет, napkins, soap, discounts/знижка, totals, payment lines) with isFood=false.");
-        prompt.AppendLine("3. Normalize quantity and unit strictly to g, ml, or pcs (e.g. 0.642 kg -> 642 g; 0.9 l -> 900 ml; 2 x 500 g -> 1000 g; 10 шт -> 10 pcs). If package weight is in the product name (e.g. 900Г, 0.5Л), multiply by count.");
-        prompt.AppendLine("4. STRONGLY prefer matching an existing product from CATALOG (return its 1-based matchedCatalogIndex) whenever it is the same grocery item (even if abbreviated or slightly different phrasing). Only set matchedCatalogIndex=0 when no catalog item matches.");
-        prompt.AppendLine("5. Match each food item to an item in SHOPPING_LIST (return its 1-based matchedShoppingListIndex) if the receipt item fulfills that shopping list entry; otherwise 0.");
-        prompt.AppendLine("6. Provide realistic nutritional values per 100g/100ml, storage location (Fridge/Freezer/Pantry), and shelfLifeDays.");
-        prompt.AppendLine();
+        var prompt = new StringBuilder(512 + catalog.Count * 36 + activeShoppingList.Count * 28);
+        prompt.AppendLine("Extract receipt lines to JSON:");
+        prompt.AppendLine("- Expand abbreviations to clean Ukrainian proposedName; mark non-food/bags/discounts isFood=false.");
+        prompt.AppendLine("- Normalize qty/unit to g, ml, or pcs (0.642kg->642 g; 2x0.5l->1000 ml).");
+        prompt.AppendLine("- Prefer existing CATALOG 1-based index (matchedCatalogIndex) when same product; 0 if new.");
+        prompt.AppendLine("- Match SHOPPING_LIST 1-based index (matchedShoppingListIndex) if fulfilled; 0 if none.");
+        prompt.AppendLine("- Estimate kcal/P/F/C per 100g, location (Fridge/Freezer/Pantry), shelfLifeDays.");
 
-        prompt.AppendLine("CATALOG (1-based index | Name | Brand | Barcode):");
-        if (catalog.Count == 0)
+        if (catalog.Count > 0)
         {
-            prompt.AppendLine("(empty)");
-        }
-        else
-        {
+            prompt.AppendLine("CATALOG:");
             foreach (var p in catalog)
             {
-                prompt.Append(p.Index).Append(" | ").Append(p.Name);
+                prompt.Append(p.Index).Append('|').Append(p.Name);
                 if (!string.IsNullOrWhiteSpace(p.Brand))
                 {
-                    prompt.Append(" | ").Append(p.Brand);
+                    prompt.Append('|').Append(p.Brand);
                 }
                 if (!string.IsNullOrWhiteSpace(p.Barcode))
                 {
-                    prompt.Append(" | ").Append(p.Barcode);
+                    prompt.Append('|').Append(p.Barcode);
                 }
-                prompt.AppendLine();
+                prompt.Append('\n');
             }
         }
 
-        prompt.AppendLine();
-        prompt.AppendLine("SHOPPING_LIST (1-based index | ProductName | Quantity Unit):");
-        if (activeShoppingList.Count == 0)
+        if (activeShoppingList.Count > 0)
         {
-            prompt.AppendLine("(empty)");
-        }
-        else
-        {
+            prompt.AppendLine("SHOPPING_LIST:");
             foreach (var s in activeShoppingList)
             {
                 prompt.Append(s.Index)
-                    .Append(" | ")
+                    .Append('|')
                     .Append(s.ProductName)
-                    .Append(" | ")
+                    .Append('|')
                     .Append(s.Quantity)
-                    .Append(' ')
-                    .AppendLine(s.Unit);
+                    .Append(s.Unit)
+                    .Append('\n');
             }
         }
 
-        var parts = new List<Part> { new() { Text = prompt.ToString() } };
+        var parts = new List<Part>(images.Count + 1) { new() { Text = prompt.ToString() } };
         foreach (var img in images)
         {
             parts.Add(Part.FromBytes(img.Bytes, img.MimeType));
@@ -365,9 +295,10 @@ public sealed class GeminiVisionService : IGeminiVisionService
 
         var jsonText = await GenerateStructuredJsonAsync(
             apiKey,
-            systemInstruction: "You are a precise grocery receipt OCR and entity-resolution assistant for the Ukrainian kitchen app ēdiens. Avoid duplicate products by matching existing catalog entries accurately.",
+            systemInstruction: "Fast grocery receipt OCR & catalog matcher for Ukrainian app ēdiens. Avoid duplicate products.",
             parts: parts,
             responseJsonSchema: ReceiptResponseSchema,
+            maxOutputTokens: 2500,
             ct: ct);
 
         try
@@ -424,17 +355,36 @@ public sealed class GeminiVisionService : IGeminiVisionService
         string systemInstruction,
         List<Part> parts,
         JsonNode responseJsonSchema,
+        int maxOutputTokens,
         CancellationToken ct)
     {
         var timeoutSeconds = Math.Clamp(_settings.TimeoutSeconds, 5, 120);
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
 
-        var model = string.IsNullOrWhiteSpace(_settings.Model) ? "gemini-3.8-flash" : _settings.Model.Trim();
+        var primaryModel = string.IsNullOrWhiteSpace(_settings.Model) ? "gemini-3.8-flash" : _settings.Model.Trim();
+        var allModels = new List<string> { primaryModel };
+        if (_settings.FallbackModels != null)
+        {
+            foreach (var fallback in _settings.FallbackModels)
+            {
+                if (!string.IsNullOrWhiteSpace(fallback) &&
+                    !allModels.Contains(fallback.Trim(), StringComparer.OrdinalIgnoreCase))
+                {
+                    allModels.Add(fallback.Trim());
+                }
+            }
+        }
+
+        // Prioritize models not currently in transient 503 cooldown
+        var nowUtc = DateTime.UtcNow;
+        var candidateModels = allModels
+            .OrderBy(m => _modelCooldownUntilUtc.TryGetValue(m, out var until) && until > nowUtc ? 1 : 0)
+            .ToList();
 
         try
         {
-            await using var client = new Client(apiKey: apiKey);
+            var client = GetOrCreateClient(apiKey);
 
             var content = new Content
             {
@@ -449,28 +399,59 @@ public sealed class GeminiVisionService : IGeminiVisionService
                     Parts = [new Part { Text = systemInstruction }]
                 },
                 Temperature = 0.1f,
+                MaxOutputTokens = maxOutputTokens,
                 ResponseMimeType = "application/json",
-                ResponseJsonSchema = responseJsonSchema
+                ResponseJsonSchema = responseJsonSchema,
+                ThinkingConfig = new ThinkingConfig
+                {
+                    ThinkingLevel = ThinkingLevel.Minimal,
+                    IncludeThoughts = false
+                }
             };
 
-            var response = await client.Models.GenerateContentAsync(
-                model: model,
-                contents: content,
-                config: config,
-                cancellationToken: timeoutCts.Token);
-
-            var text = response?.Candidates?
-                .FirstOrDefault()?.Content?.Parts?
-                .FirstOrDefault(p => !string.IsNullOrWhiteSpace(p.Text))?.Text;
-
-            if (string.IsNullOrWhiteSpace(text))
+            Exception? lastTransientError = null;
+            for (var i = 0; i < candidateModels.Count; i++)
             {
-                throw new GeminiServiceUnavailableException(
-                    "Gemini did not return any text content.",
-                    "GEMINI_EMPTY_RESPONSE");
+                var model = candidateModels[i];
+                try
+                {
+                    var response = await client.Models.GenerateContentAsync(
+                        model: model,
+                        contents: content,
+                        config: config,
+                        cancellationToken: timeoutCts.Token);
+
+                    var text = response?.Candidates?
+                        .FirstOrDefault()?.Content?.Parts?
+                        .FirstOrDefault(p => !string.IsNullOrWhiteSpace(p.Text))?.Text;
+
+                    if (string.IsNullOrWhiteSpace(text))
+                    {
+                        throw new GeminiServiceUnavailableException(
+                            "Gemini did not return any text content.",
+                            "GEMINI_EMPTY_RESPONSE");
+                    }
+
+                    _modelCooldownUntilUtc.TryRemove(model, out _);
+                    return text;
+                }
+                catch (ServerError ex) when (i < candidateModels.Count - 1)
+                {
+                    lastTransientError = ex;
+                    _modelCooldownUntilUtc[model] = DateTime.UtcNow.Add(ModelCooldownDuration);
+                    _logger.LogWarning(
+                        ex,
+                        "Gemini model {Model} returned transient server error; cooling down for {Minutes}m and failing over to {NextModel}.",
+                        model,
+                        ModelCooldownDuration.TotalMinutes,
+                        candidateModels[i + 1]);
+                }
             }
 
-            return text;
+            throw new GeminiServiceUnavailableException(
+                "Gemini AI service is temporarily experiencing high demand. Please try again shortly.",
+                "GEMINI_UPSTREAM_ERROR",
+                lastTransientError);
         }
         catch (GeminiServiceUnavailableException)
         {
@@ -478,7 +459,7 @@ public sealed class GeminiVisionService : IGeminiVisionService
         }
         catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
         {
-            _logger.LogWarning(ex, "Gemini request timed out after {TimeoutSeconds}s (model {Model}).", timeoutSeconds, model);
+            _logger.LogWarning(ex, "Gemini request timed out after {TimeoutSeconds}s (model {Model}).", timeoutSeconds, primaryModel);
             throw new GeminiServiceUnavailableException(
                 "Gemini AI analysis timed out. Please try again with a clearer photo.",
                 "GEMINI_TIMEOUT",
@@ -486,7 +467,7 @@ public sealed class GeminiVisionService : IGeminiVisionService
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Gemini API call failed (model {Model}).", model);
+            _logger.LogError(ex, "Gemini API call failed (model {Model}).", primaryModel);
             throw new GeminiServiceUnavailableException(
                 "Gemini AI service is temporarily unavailable. Please try again later.",
                 "GEMINI_UPSTREAM_ERROR",

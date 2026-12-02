@@ -484,8 +484,8 @@ export function ShoppingListView({ householdId, onShowToast }: ShoppingListViewP
       const prepared = await Promise.all(
         selectedFiles.map((file) =>
           prepareImageForUpload(file, {
-            maxDimension: 1600,
-            quality: 0.85,
+            maxDimension: 1280,
+            quality: 0.8,
           })
         )
       );
