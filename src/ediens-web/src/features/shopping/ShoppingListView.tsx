@@ -4,6 +4,8 @@ import {
   ShoppingMeasurementUnit,
   StorageLocation,
   ProductCatalogItem,
+  ReceiptAnalyzeResponse,
+  ReceiptCommitItemRequest,
 } from '../../types/api';
 import {
   ediensApi,
@@ -13,8 +15,10 @@ import {
 } from '../../api/client';
 import { syncFromPlanned } from '../../api/recipesAndPlanning';
 import { inferDefaultUnit } from '../../lib/storageHeuristics';
+import { prepareImageForUpload } from '../../lib/imagePrep';
 import { ShoppingItemRow } from './ShoppingItemRow';
 import { TransferReviewModal } from './TransferReviewModal';
+import { ReceiptReviewModal } from './ReceiptReviewModal';
 import { Button } from '../../components/ui/Button';
 import { FilterChip } from '../../components/ui/Badge';
 import { PillSearchInput } from '../../components/ui/Input';
@@ -29,6 +33,7 @@ import {
   Search,
   Loader2,
   CalendarCheck,
+  Receipt,
   ChevronDown,
   Check,
 } from 'lucide-react';
@@ -139,6 +144,16 @@ export function ShoppingListView({ householdId, onShowToast }: ShoppingListViewP
 
   const [isReviewModalOpen, setIsReviewModalOpen] = useState(false);
   const [isTransferringBatch, setIsTransferringBatch] = useState(false);
+
+  // Gemini Vision Receipt Import state
+  const receiptFileInputRef = useRef<HTMLInputElement>(null);
+  const [isAnalyzingReceipt, setIsAnalyzingReceipt] = useState(false);
+  const [receiptAnalysis, setReceiptAnalysis] = useState<ReceiptAnalyzeResponse | null>(null);
+  const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
+  const [isCommittingReceipt, setIsCommittingReceipt] = useState(false);
+  const [receiptCommitIdempotencyKey, setReceiptCommitIdempotencyKey] = useState<string>(() =>
+    generateUuid()
+  );
 
   const resolveHouseholdId = useCallback(
     () => householdId || getActiveHouseholdId(),
@@ -457,6 +472,69 @@ export function ShoppingListView({ householdId, onShowToast }: ShoppingListViewP
     }
   };
 
+  const handleReceiptFilesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0) return;
+
+    const selectedFiles = Array.from(fileList).slice(0, 4);
+    e.target.value = '';
+
+    setIsAnalyzingReceipt(true);
+    try {
+      const prepared = await Promise.all(
+        selectedFiles.map((file) =>
+          prepareImageForUpload(file, {
+            maxDimension: 1600,
+            quality: 0.85,
+          })
+        )
+      );
+      prepared.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+
+      const hid = resolveHouseholdId();
+      const result = await ediensApi.shoppingList.analyzeReceipt(
+        hid,
+        prepared.map((p) => p.file)
+      );
+      setReceiptAnalysis(result);
+      setReceiptCommitIdempotencyKey(generateUuid());
+      setIsReceiptModalOpen(true);
+    } catch (err: unknown) {
+      const msg =
+        err instanceof EdiensApiError
+          ? err.problem?.detail || err.message
+          : 'Не вдалося розпізнати чек. Перевірте якість фото та спробуйте ще раз.';
+      onShowToast('Помилка аналізу чеку', msg, 'error');
+    } finally {
+      setIsAnalyzingReceipt(false);
+    }
+  };
+
+  const handleConfirmReceiptImport = async (itemsToCommit: ReceiptCommitItemRequest[]) => {
+    setIsCommittingReceipt(true);
+    try {
+      const hid = resolveHouseholdId();
+      const res = await ediensApi.shoppingList.commitReceipt(
+        hid,
+        { items: itemsToCommit },
+        receiptCommitIdempotencyKey
+      );
+      setIsReceiptModalOpen(false);
+      setReceiptAnalysis(null);
+      await loadItems();
+      notifyInventoryAndRefresh();
+      onShowToast('Чек імпортовано', res.message, 'success');
+    } catch (err: unknown) {
+      const msg =
+        err instanceof EdiensApiError
+          ? err.problem?.detail || err.message
+          : 'Не вдалося імпортувати товари з чеку.';
+      onShowToast('Помилка імпорту', msg, 'error');
+    } finally {
+      setIsCommittingReceipt(false);
+    }
+  };
+
   const filteredItems = items.filter((item) => {
     if (filterMode === 'pending') return !item.isPurchased;
     if (filterMode === 'purchased') return item.isPurchased;
@@ -465,6 +543,7 @@ export function ShoppingListView({ householdId, onShowToast }: ShoppingListViewP
 
   const pendingCount = items.filter((i) => !i.isPurchased).length;
   const purchasedCount = items.filter((i) => i.isPurchased).length;
+  const transferablePurchasedItems = items.filter((i) => i.isPurchased && !i.isImportedToInventory);
 
   return (
     <div className="space-y-3.5 sm:space-y-5 animate-fade-in">
@@ -474,16 +553,38 @@ export function ShoppingListView({ householdId, onShowToast }: ShoppingListViewP
           Список покупок
         </h1>
 
-        <Button
-          variant="secondary"
-          size="sm"
-          loading={isSyncingPlanned}
-          icon={<CalendarCheck className="h-3.5 w-3.5 text-[#52D6A8]" />}
-          onClick={handleSyncPlannedClick}
-          className="shrink-0 h-8 sm:h-9 px-2.5 sm:px-3 text-xs"
-        >
-          З запланованих страв
-        </Button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <input
+            ref={receiptFileInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            onChange={handleReceiptFilesSelected}
+            className="hidden"
+            aria-label="Завантажити фото чеку"
+          />
+          <Button
+            variant="primary"
+            size="sm"
+            loading={isAnalyzingReceipt}
+            icon={<Receipt className="h-3.5 w-3.5 text-[#0A0D0B]" />}
+            onClick={() => receiptFileInputRef.current?.click()}
+            className="shrink-0 h-8 sm:h-9 px-2.5 sm:px-3 text-xs"
+          >
+            {isAnalyzingReceipt ? 'Аналіз чеку...' : 'Сканувати чек'}
+          </Button>
+
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={isSyncingPlanned}
+            icon={<CalendarCheck className="h-3.5 w-3.5 text-[#52D6A8]" />}
+            onClick={handleSyncPlannedClick}
+            className="shrink-0 h-8 sm:h-9 px-2.5 sm:px-3 text-xs"
+          >
+            З запланованих страв
+          </Button>
+        </div>
       </div>
 
       {/* Compact Quick-Add Bar with Catalog Autocomplete */}
@@ -735,8 +836,8 @@ export function ShoppingListView({ householdId, onShowToast }: ShoppingListViewP
         </div>
       )}
 
-      {/* Unified Sticky Bottom Transfer Tray */}
-      {purchasedCount > 0 && (
+      {/* Unified Sticky Bottom Transfer Tray (excludes already receipt-imported items) */}
+      {transferablePurchasedItems.length > 0 && (
         <div className="sticky bottom-24 lg:bottom-6 z-20 pt-2">
           <div className="rounded-[24px] border border-white/[0.08] bg-[#141916]/90 backdrop-blur-xl p-2.5 shadow-[0_16px_48px_rgba(0,0,0,0.78)]">
             <Button
@@ -746,7 +847,7 @@ export function ShoppingListView({ householdId, onShowToast }: ShoppingListViewP
               onClick={() => setIsReviewModalOpen(true)}
               className="w-full"
             >
-              Перенести куплені в запаси ({purchasedCount})
+              Перенести куплені в запаси ({transferablePurchasedItems.length})
             </Button>
           </div>
         </div>
@@ -756,9 +857,20 @@ export function ShoppingListView({ householdId, onShowToast }: ShoppingListViewP
       <TransferReviewModal
         isOpen={isReviewModalOpen}
         onClose={() => setIsReviewModalOpen(false)}
-        items={items.filter((i) => i.isPurchased)}
+        items={transferablePurchasedItems}
         onConfirm={handleConfirmBatchTransfer}
         isSubmitting={isTransferringBatch}
+      />
+
+      {/* Gemini Vision Receipt Review & Import Modal */}
+      <ReceiptReviewModal
+        isOpen={isReceiptModalOpen}
+        onClose={() => {
+          if (!isCommittingReceipt) setIsReceiptModalOpen(false);
+        }}
+        analysis={receiptAnalysis}
+        onConfirm={handleConfirmReceiptImport}
+        isSubmitting={isCommittingReceipt}
       />
     </div>
   );

@@ -16,6 +16,7 @@ public static class RateLimiterExtensions
 {
     public const string SlidingPolicyName = "sliding";
     public const string BarcodePolicyName = "barcode";
+    public const string AiVisionPolicyName = "ai-vision";
     public const string AuthLoginPolicyName = "auth-login";
     public const string AuthSensitivePolicyName = "auth-sensitive";
 
@@ -30,6 +31,7 @@ public static class RateLimiterExtensions
                 var authLoginLimit = Math.Max(1, configuration.GetValue("RateLimiting:AuthLoginPermitLimit", 5));
                 var authSensitiveLimit = Math.Max(1, configuration.GetValue("RateLimiting:AuthSensitivePermitLimit", 15));
                 var barcodeLimit = Math.Max(1, configuration.GetValue("RateLimiting:BarcodePermitLimit", 30));
+                var aiVisionLimit = Math.Max(1, configuration.GetValue("RateLimiting:AiVisionPermitLimit", 15));
                 var slidingLimit = Math.Max(1, configuration.GetValue("RateLimiting:SlidingPermitLimit", 120));
 
                 var window = TimeSpan.FromSeconds(windowSeconds);
@@ -57,6 +59,13 @@ public static class RateLimiterExtensions
                     return CreateSlidingPartition($"barcode:{identityKey}", barcodeLimit, window);
                 });
 
+                // 3b. Gemini Vision AI аналіз фото страв та чеків (15 запитів / 60с на userId або IP)
+                options.AddPolicy(AiVisionPolicyName, httpContext =>
+                {
+                    var identityKey = GetUserOrIpPartitionKey(httpContext);
+                    return CreateSlidingPartition($"ai-vision:{identityKey}", aiVisionLimit, window);
+                });
+
                 // 4. Загальний API ліміт (120 запитів / 60с на userId або IP)
                 options.AddPolicy(SlidingPolicyName, httpContext =>
                 {
@@ -78,6 +87,7 @@ public static class RateLimiterExtensions
                         AuthLoginPolicyName => (authLoginLimit, AuthLoginPolicyName),
                         AuthSensitivePolicyName => (authSensitiveLimit, AuthSensitivePolicyName),
                         BarcodePolicyName => (barcodeLimit, BarcodePolicyName),
+                        AiVisionPolicyName => (aiVisionLimit, AiVisionPolicyName),
                         _ => (slidingLimit, SlidingPolicyName)
                     };
 
@@ -138,6 +148,12 @@ public static class RateLimiterExtensions
         if (path.StartsWithSegments("/api/v1/products/barcode", StringComparison.OrdinalIgnoreCase))
         {
             return BarcodePolicyName;
+        }
+
+        if (path.StartsWithSegments("/api/v1/ai", StringComparison.OrdinalIgnoreCase) ||
+            (path.Value?.Contains("/receipt/analyze", StringComparison.OrdinalIgnoreCase) ?? false))
+        {
+            return AiVisionPolicyName;
         }
 
         return SlidingPolicyName;

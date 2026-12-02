@@ -59,13 +59,20 @@ export function ShoppingItemRow({ item, onToggle, onDelete }: ShoppingItemRowPro
         onClick={() => onToggle(item.id)}
         className="min-w-0 flex-1 text-left focus:outline-none"
       >
-        <div
-          className={cn(
-            'truncate text-sm font-semibold transition-colors',
-            item.isPurchased ? 'line-through text-[#7E8B84]' : 'text-[#F3F6F4]'
+        <div className="flex items-center gap-2 min-w-0">
+          <div
+            className={cn(
+              'truncate text-sm font-semibold transition-colors',
+              item.isPurchased ? 'line-through text-[#7E8B84]' : 'text-[#F3F6F4]'
+            )}
+          >
+            {item.productName}
+          </div>
+          {item.isPurchased && item.isImportedToInventory && (
+            <span className="shrink-0 rounded-full border border-[#52D6A8]/30 bg-[#52D6A8]/12 px-2 py-0.5 text-[10px] font-semibold text-[#52D6A8]">
+              У запасах
+            </span>
           )}
-        >
-          {item.productName}
         </div>
         <div className="mt-0.5 flex items-center gap-1.5 text-xs text-[#8D9B93] tabular-nums-clean truncate">
           <span>

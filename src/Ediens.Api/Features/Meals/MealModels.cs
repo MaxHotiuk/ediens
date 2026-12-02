@@ -21,7 +21,8 @@ public record CreateMealLogRequest(
     [property: JsonPropertyName("calories")] decimal? Calories = null,
     [property: JsonPropertyName("protein")] decimal? Protein = null,
     [property: JsonPropertyName("fat")] decimal? Fat = null,
-    [property: JsonPropertyName("carbs")] decimal? Carbs = null
+    [property: JsonPropertyName("carbs")] decimal? Carbs = null,
+    [property: JsonPropertyName("sourceType")] string? SourceType = null
 );
 
 public record MacroBudgetValues(
