@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="botanicalGlow" cx="30%" cy="22%" r="72%">
+      <stop offset="0%" stop-color="#2C4A38" stop-opacity="0.65" />
+      <stop offset="55%" stop-color="#141916" stop-opacity="0.95" />
+      <stop offset="100%" stop-color="#0A0D0B" stop-opacity="1" />
+    </radialGradient>
+    <linearGradient id="limeStroke" gradientUnits="userSpaceOnUse" x1="160" y1="130" x2="360" y2="390">
+      <stop offset="0%" stop-color="#D7FA7A" />
+      <stop offset="60%" stop-color="#C8F560" />
+      <stop offset="100%" stop-color="#52D6A8" />
+    </linearGradient>
+  </defs>
+
+  <!-- Obsidian rounded icon tile -->
+  <rect width="512" height="512" rx="112" fill="#0A0D0B" />
+  <rect x="8" y="8" width="496" height="496" rx="104" fill="url(#botanicalGlow)" stroke="#FFFFFF" stroke-opacity="0.09" stroke-width="4" />
+
+  <!-- Geometric ē glyph -->
+  <!-- Macron bar -->
+  <rect x="176" y="130" width="160" height="32" rx="16" fill="url(#limeStroke)" />
+  <!-- Lowercase e -->
+  <path d="M 172 296 L 340 296 A 84 84 0 1 0 322 348" fill="none" stroke="url(#limeStroke)" stroke-width="38" stroke-linecap="round" stroke-linejoin="round" />
+</svg>
