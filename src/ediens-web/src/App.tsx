@@ -17,7 +17,7 @@ import { HouseholdSummary, PreparedDishDto } from './types/api';
 import { RecipeWithMeta } from './api/recipesAndPlanning';
 import { HouseholdSelector } from './features/household/HouseholdSelector';
 import { HouseholdModal } from './features/household/HouseholdModal';
-import { AuthProvider, AuthPage, useAuth } from './features/auth';
+import { AccountModal, AuthProvider, AuthPage, useAuth } from './features/auth';
 import { HomePage } from './pages/HomePage';
 import { InventoryPage } from './pages/InventoryPage';
 import { MacroTrackerPage } from './pages/MacroTrackerPage';
@@ -97,6 +97,7 @@ function AuthenticatedWorkspace() {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [rateLimitSeconds, setRateLimitSeconds] = useState<number>(0);
   const [isHouseholdModalOpen, setIsHouseholdModalOpen] = useState(false);
+  const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
   const [householdRefreshTrigger, setHouseholdRefreshTrigger] = useState(0);
 
   const addToast = useCallback((toast: Omit<ToastMessage, 'id'>) => {
@@ -344,7 +345,14 @@ function AuthenticatedWorkspace() {
     return (
       <>
         <AuthPage />
-        <ToastContainer toasts={toasts} onDismiss={removeToast} />
+        <AccountModal
+        isOpen={isAccountModalOpen}
+        onClose={() => setIsAccountModalOpen(false)}
+        onLogout={handleLogout}
+        onShowToast={showToast}
+      />
+
+      <ToastContainer toasts={toasts} onDismiss={removeToast} />
       </>
     );
   }
@@ -366,6 +374,7 @@ function AuthenticatedWorkspace() {
             refreshTrigger={householdRefreshTrigger}
           />
         }
+        onEditProfile={() => setIsAccountModalOpen(true)}
         onLogout={handleLogout}
         topBanner={
           rateLimitSeconds > 0 ? (
@@ -433,6 +442,13 @@ function AuthenticatedWorkspace() {
         onHouseholdUpdated={handleHouseholdUpdated}
         onHouseholdDeleted={handleHouseholdRemoved}
         onHouseholdLeft={handleHouseholdRemoved}
+        onShowToast={showToast}
+      />
+
+      <AccountModal
+        isOpen={isAccountModalOpen}
+        onClose={() => setIsAccountModalOpen(false)}
+        onLogout={handleLogout}
         onShowToast={showToast}
       />
 

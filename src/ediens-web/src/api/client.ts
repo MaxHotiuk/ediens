@@ -15,6 +15,7 @@ export { EdiensApiError };
 import {
   AuthMeResponse,
   AuthResponse,
+  AuthUser,
   CreateInventoryItemRequest,
   CreateMealLogRequest,
   CreateProductRequest,
@@ -42,6 +43,7 @@ import {
   StorageLocation,
   UpdateInventoryItemQuantityRequest,
   UpdatePreparedDishRequest,
+  UpdateProfileRequest,
 } from '../types/api';
 
 export type { HouseholdSummary, HouseholdMember };
@@ -356,6 +358,11 @@ export const ediensApi = {
 
     async me(): Promise<AuthMeResponse> {
       const res = await axiosInstance.get<AuthMeResponse>('/auth/me');
+      return res.data;
+    },
+
+    async updateProfile(payload: UpdateProfileRequest): Promise<AuthUser> {
+      const res = await axiosInstance.patch<AuthUser>('/auth/me', payload);
       return res.data;
     },
   },
