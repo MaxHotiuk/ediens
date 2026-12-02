@@ -535,7 +535,9 @@ export function RecipeDetailPage({
   const isAllAvailable = missingCount === 0;
 
   return (
-    <div className="mx-auto max-w-4xl pb-28 space-y-6 animate-fade-in">
+    <div className="fixed inset-0 lg:left-72 z-30 h-[100dvh] flex flex-col overflow-hidden bg-obsidian-canvas obsidian-ambient-glow">
+      <div className="flex-1 overflow-y-auto overscroll-contain px-4 sm:px-6 pt-[calc(0.75rem+env(safe-area-inset-top,0px))] sm:pt-5 pb-6 sm:pb-8">
+        <div className="mx-auto max-w-4xl space-y-6 animate-fade-in">
       {/* Compact Top Navigation & Action Bar */}
       <RecipeHero
         title={recipe.title}
@@ -667,21 +669,23 @@ export function RecipeDetailPage({
           />
         </div>
       </div>
+        </div>
+      </div>
 
-      {/* Sticky Action Bar: Primary "Зʼїсти" + Secondary "Приготувати заготовку" */}
-      <div className="sticky bottom-4 z-20">
-        <div className="flex flex-col gap-2 rounded-[28px] border border-white/[0.08] bg-[#0A0D0B]/90 p-2.5 shadow-[0_-12px_40px_rgba(0,0,0,0.65)] backdrop-blur-xl sm:flex-row">
+      {/* Compact Pinned Bottom Action Bar */}
+      <footer className="shrink-0 sticky bottom-0 z-20 border-t border-white/10 bg-[#0A0D0B]/95 backdrop-blur-xl px-4 sm:px-6 pt-2.5 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]">
+        <div className="mx-auto max-w-4xl grid grid-cols-2 gap-2.5">
           <Button
             type="button"
             variant="secondary"
             size="pill-lg"
             loading={isPreparing}
             disabled={isEating}
-            icon={<ChefHat className="h-4 w-4 text-[#52D6A8]" />}
+            icon={<ChefHat className="h-4 w-4 text-[#52D6A8] shrink-0" />}
             onClick={handlePrepareClick}
-            className="w-full sm:flex-1"
+            className="w-full h-11 px-3 text-xs sm:text-sm"
           >
-            Приготувати заготовку
+            <span className="truncate">Приготувати заготовку</span>
           </Button>
 
           <Button
@@ -690,14 +694,14 @@ export function RecipeDetailPage({
             size="pill-lg"
             loading={isEating}
             disabled={isPreparing}
-            icon={<UtensilsCrossed className="h-4 w-4" />}
+            icon={<UtensilsCrossed className="h-4 w-4 shrink-0" />}
             onClick={handleOpenEat}
-            className="w-full sm:flex-1"
+            className="w-full h-11 px-3 text-xs sm:text-sm"
           >
-            Зʼїсти
+            <span className="truncate">Зʼїсти</span>
           </Button>
         </div>
-      </div>
+      </footer>
 
       {/* Ingredient Selection Modal for OR / Optional Blocks */}
       {selectionMode && (
