@@ -215,6 +215,12 @@ export interface CreateInventoryItemRequest {
   unit: MeasurementUnit;
   expiresAt: string;
   openedAt?: string | null;
+  caloriesPer100g?: number;
+  proteinPer100g?: number;
+  fatPer100g?: number;
+  carbsPer100g?: number;
+  barcode?: string | null;
+  brand?: string | null;
 }
 
 export interface UpdateInventoryItemQuantityRequest {
@@ -256,6 +262,8 @@ export interface MacroProgress {
   percentages: MacroPercentages;
 }
 
+export type ProductSortBy = 'name' | 'newest' | 'calories_desc' | 'calories_asc' | 'protein_desc';
+
 export interface ProductCatalogItem {
   id: string;
   name: string;
@@ -265,6 +273,12 @@ export interface ProductCatalogItem {
   proteinPer100g: number;
   fatPer100g: number;
   carbsPer100g: number;
+  updatedAt?: string | null;
+}
+
+export interface ProductListResponse {
+  totalCount: number;
+  items: ProductCatalogItem[];
 }
 
 export interface CreateProductRequest {
@@ -273,8 +287,18 @@ export interface CreateProductRequest {
   proteinPer100g: number;
   fatPer100g: number;
   carbsPer100g: number;
-  barcode?: string;
-  brand?: string;
+  barcode?: string | null;
+  brand?: string | null;
+}
+
+export interface UpdateProductRequest {
+  name: string;
+  caloriesPer100g: number;
+  proteinPer100g: number;
+  fatPer100g: number;
+  carbsPer100g: number;
+  barcode?: string | null;
+  brand?: string | null;
 }
 
 export interface ProductBarcodeDetailsResponse {
@@ -360,6 +384,7 @@ export interface ShoppingListItem {
   quantity: number;
   unit: string;
   isPurchased: boolean;
+  isImportedToInventory?: boolean;
   addedByUserId?: string | null;
   addedByName?: string | null;
   updatedAt: string;
@@ -396,6 +421,7 @@ export interface CreateMealLogRequest {
   protein?: number;
   fat?: number;
   carbs?: number;
+  sourceType?: string | null;
 }
 
 export interface MacroBudgetValues {
@@ -610,4 +636,119 @@ export interface NutritionHistoryResponse {
   from: string;
   to: string;
   days: DailyNutritionHistoryDto[];
+}
+
+// ============================================================================
+// Gemini AI Vision DTOs (Meal Photo Analysis & Receipt Import)
+// ============================================================================
+export type AiConfidence = 'high' | 'medium' | 'low';
+
+export interface MealPhotoComponent {
+  name: string;
+  quantity: number;
+  unit: MeasurementUnit | string;
+  calories: number;
+  protein: number;
+  fat: number;
+  carbs: number;
+}
+
+export interface MealPhotoAnalysisResponse {
+  dishName: string;
+  quantity: number;
+  unit: MeasurementUnit;
+  calories: number;
+  protein: number;
+  fat: number;
+  carbs: number;
+  confidence: AiConfidence;
+  suggestedMealType?: MealType | null;
+  assumptions?: string | null;
+  components: MealPhotoComponent[];
+  isCached?: boolean;
+}
+
+export interface ReceiptProposedProduct {
+  name: string;
+  brand?: string | null;
+  barcode?: string | null;
+  caloriesPer100g: number;
+  proteinPer100g: number;
+  fatPer100g: number;
+  carbsPer100g: number;
+}
+
+export interface ReceiptAnalyzedItem {
+  clientKey: string;
+  rawReceiptText: string;
+  matchStatus: 'MatchedExisting' | 'NewProduct';
+  matchSource: 'Alias' | 'Barcode' | 'ExactName' | 'AiCatalog' | 'New' | string;
+  matchConfidence: AiConfidence;
+  matchedProductId?: string | null;
+  matchedProductName?: string | null;
+  proposedProduct: ReceiptProposedProduct;
+  quantity: number;
+  unit: MeasurementUnit;
+  location: StorageLocation;
+  expiresAt: string;
+  shelfLifeDays: number;
+  matchedShoppingListItemId?: string | null;
+  matchedShoppingListItemName?: string | null;
+  matchedShoppingListQuantity?: number | null;
+  matchedShoppingListUnit?: string | null;
+}
+
+export interface ReceiptSkippedItem {
+  rawReceiptText: string;
+  reason: string;
+}
+
+export interface ReceiptAnalyzeResponse {
+  householdId: string;
+  storeName?: string | null;
+  items: ReceiptAnalyzedItem[];
+  skippedNonFoodItems: ReceiptSkippedItem[];
+  isCached?: boolean;
+}
+
+export interface ReceiptCommitItemRequest {
+  rawReceiptText?: string | null;
+  matchedProductId?: string | null;
+  productName: string;
+  brand?: string | null;
+  barcode?: string | null;
+  caloriesPer100g?: number | null;
+  proteinPer100g?: number | null;
+  fatPer100g?: number | null;
+  carbsPer100g?: number | null;
+  quantity: number;
+  unit: MeasurementUnit | string;
+  location: StorageLocation;
+  expiresAt?: string | null;
+  matchedShoppingListItemId?: string | null;
+}
+
+export interface ReceiptCommitRequest {
+  items: ReceiptCommitItemRequest[];
+}
+
+export interface ReceiptCommittedInventoryItemSummary {
+  inventoryItemId: string;
+  productId: string;
+  productName: string;
+  wasCreatedNewProduct: boolean;
+  location: StorageLocation | string;
+  quantity: number;
+  unit: string;
+  expiresAt: string;
+}
+
+export interface ReceiptCommitResponse {
+  importedCount: number;
+  reusedProductsCount: number;
+  createdProductsCount: number;
+  crossedOutShoppingItemsCount: number;
+  partiallyReducedShoppingItemsCount: number;
+  importedItems: ReceiptCommittedInventoryItemSummary[];
+  message: string;
 }

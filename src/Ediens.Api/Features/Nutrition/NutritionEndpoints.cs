@@ -441,7 +441,7 @@ public static class NutritionEndpoints
                     Items: m.Items.Select(i => new MealLogItemDto(
                         Id: i.Id,
                         ProductId: i.ProductId,
-                        ProductName: i.Product?.Name ?? "Продукт",
+                        ProductName: i.Product?.Name ?? i.CustomProductName ?? "Продукт",
                         Quantity: i.Quantity,
                         Unit: i.Unit,
                         Calories: i.Calories,

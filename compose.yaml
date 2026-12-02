@@ -97,6 +97,8 @@ services:
       ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=${POSTGRES_DB:-ediens};Username=${POSTGRES_USER:-postgres};Password=${POSTGRES_PASSWORD:-ediens_secure_password}"
       ConnectionStrings__RedisConnection: "redis:6379"
       JwtSettings__Secret: "${JWT_SECRET:-EdiensSecretKeyLongEnoughForHMACSHA256Security2026!}"
+      Gemini__ApiKey: "${GEMINI_API_KEY:-}"
+      Gemini__Model: "${GEMINI_MODEL:-gemini-3.8-flash}"
     ports:
       - "${API_PORT:-8089}:8080"
     networks:

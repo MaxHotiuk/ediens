@@ -535,9 +535,7 @@ export function RecipeDetailPage({
   const isAllAvailable = missingCount === 0;
 
   return (
-    <div className="fixed inset-0 lg:left-72 z-30 h-[100dvh] flex flex-col overflow-hidden bg-obsidian-canvas obsidian-ambient-glow">
-      <div className="flex-1 overflow-y-auto overscroll-contain px-4 sm:px-6 pt-[calc(0.75rem+env(safe-area-inset-top,0px))] sm:pt-5 pb-6 sm:pb-8">
-        <div className="mx-auto max-w-4xl space-y-6 animate-fade-in">
+    <div className="mx-auto max-w-4xl pb-[calc(10rem+env(safe-area-inset-bottom))] sm:pb-24 space-y-6 animate-fade-in">
       {/* Compact Top Navigation & Action Bar */}
       <RecipeHero
         title={recipe.title}
@@ -672,9 +670,12 @@ export function RecipeDetailPage({
         </div>
       </div>
 
-      {/* Compact Pinned Bottom Action Bar */}
-      <footer className="shrink-0 sticky bottom-0 z-20 border-t border-white/10 bg-[#0A0D0B]/95 backdrop-blur-xl px-4 sm:px-6 pt-2.5 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]">
-        <div className="mx-auto max-w-4xl grid grid-cols-2 gap-2.5">
+      {/* Explicit bottom spacer so the fixed action bar never overlaps instructions */}
+      <div className="h-40 sm:h-24 shrink-0" aria-hidden="true" />
+
+      {/* Fixed Bottom Action Bar: Primary "Зʼїсти" + Secondary "Приготувати заготовку" */}
+      <div className="fixed inset-x-0 bottom-0 z-30 lg:pl-72 px-4 sm:px-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 bg-gradient-to-t from-[#0A0D0B] via-[#0A0D0B]/95 to-transparent pointer-events-none">
+        <div className="mx-auto max-w-4xl pointer-events-auto flex flex-col gap-2 rounded-[28px] border border-white/[0.08] bg-[#141916]/95 p-2 shadow-[0_-12px_40px_rgba(0,0,0,0.75)] backdrop-blur-xl sm:flex-row">
           <Button
             type="button"
             variant="secondary"

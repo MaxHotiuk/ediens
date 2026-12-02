@@ -241,7 +241,7 @@ export function PreparedDishDetailPage({
         }));
 
   return (
-    <div className="max-w-3xl mx-auto pb-28 space-y-6 animate-fade-in">
+    <div className="max-w-3xl mx-auto pb-[calc(5.5rem+env(safe-area-inset-bottom))] sm:pb-20 space-y-6 animate-fade-in">
       {/* Top Bar */}
       <div className="flex items-center justify-between gap-3">
         <Button
@@ -249,7 +249,7 @@ export function PreparedDishDetailPage({
           size="sm"
           icon={<ArrowLeft className="h-4 w-4" />}
           onClick={onBack}
-          className="text-xs"
+          className="min-h-[44px] px-3 -ml-2 text-xs"
         >
           Назад
         </Button>
@@ -417,9 +417,9 @@ export function PreparedDishDetailPage({
         )}
       </section>
 
-      {/* Sticky Bottom Eat CTA */}
-      <div className="fixed bottom-4 left-1/2 -translate-x-1/2 w-[calc(100%-2rem)] max-w-3xl z-30">
-        <div className="rounded-full border border-white/[0.08] bg-[#141916]/95 backdrop-blur-xl p-2 shadow-[0_20px_50px_-10px_rgba(0,0,0,0.65)] flex items-center justify-between gap-3">
+      {/* Fixed Bottom Eat CTA */}
+      <div className="fixed inset-x-0 bottom-0 z-30 lg:pl-72 px-4 sm:px-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 bg-gradient-to-t from-[#0A0D0B] via-[#0A0D0B]/95 to-transparent pointer-events-none">
+        <div className="mx-auto max-w-3xl pointer-events-auto rounded-full border border-white/[0.08] bg-[#141916]/95 backdrop-blur-xl p-2 shadow-[0_20px_50px_-10px_rgba(0,0,0,0.65)] flex items-center justify-between gap-3">
           <div className="pl-4 text-xs text-[#A8B5AE]">
             Залишилось:{' '}
             <span className="font-mono font-semibold text-[#F3F6F4] tabular-nums">

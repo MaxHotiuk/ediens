@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using Ediens.Api.Features.Common;
+using Ediens.Api.Features.Inventory;
 using Ediens.Api.Features.Meals;
 using Ediens.Api.Features.Products;
 using Xunit;
@@ -111,5 +112,82 @@ public class ProductSearchAndCustomMacrosTests : IClassFixture<EdiensTestApplica
         // Ratio for 2 eggs is 2 * 0.55 = 1.1 (instead of 2.0 = 200g blind ratio)
         // Default 120 kcal * 1.1 = 132 kcal (instead of 240 kcal)
         Assert.True(result.Calories < 200m, $"Expected realistic calories for 2 eggs < 200 kcal, got {result.Calories}");
+    }
+
+    [Fact]
+    public async Task Products_ListAndUpdate_WorksEndToEnd()
+    {
+        var client = _app.CreateUserClient(DatabaseSeeder.OlegUserId);
+
+        var uniqueName = $"Тестовий сир {Guid.NewGuid():N}";
+        var createResp = await client.PostAsJsonAsync("/api/v1/products", new CreateProductRequest(
+            Name: uniqueName,
+            CaloriesPer100g: 250m,
+            ProteinPer100g: 20m,
+            FatPer100g: 15m,
+            CarbsPer100g: 3m,
+            Brand: "Фермерський"
+        ));
+        Assert.Equal(HttpStatusCode.Created, createResp.StatusCode);
+        var created = await createResp.Content.ReadFromJsonAsync<ProductDto>();
+        Assert.NotNull(created);
+
+        // List all products with query filter
+        var listResp = await client.GetAsync($"/api/v1/products?query={Uri.EscapeDataString(uniqueName)}&sort=newest");
+        Assert.Equal(HttpStatusCode.OK, listResp.StatusCode);
+        var list = await listResp.Content.ReadFromJsonAsync<ProductListResponse>();
+        Assert.NotNull(list);
+        Assert.Contains(list.Items, p => p.Id == created.Id);
+
+        // Update product macros and brand
+        var updatedName = $"{uniqueName} Оновлений";
+        var updateResp = await client.PutAsJsonAsync($"/api/v1/products/{created.Id}", new UpdateProductRequest(
+            Name: updatedName,
+            CaloriesPer100g: 280m,
+            ProteinPer100g: 24m,
+            FatPer100g: 17m,
+            CarbsPer100g: 2.5m,
+            Barcode: "4820001234567",
+            Brand: "Оновлений бренд"
+        ));
+        Assert.Equal(HttpStatusCode.OK, updateResp.StatusCode);
+        var updated = await updateResp.Content.ReadFromJsonAsync<ProductDto>();
+        Assert.NotNull(updated);
+        Assert.Equal(updatedName, updated.Name);
+        Assert.Equal(280m, updated.CaloriesPer100g);
+        Assert.Equal(24m, updated.ProteinPer100g);
+        Assert.Equal(17m, updated.FatPer100g);
+        Assert.Equal(2.5m, updated.CarbsPer100g);
+        Assert.Equal("4820001234567", updated.Barcode);
+        Assert.Equal("Оновлений бренд", updated.Brand);
+    }
+
+    [Fact]
+    public async Task InventoryAdd_WithCustomMacros_PersistsProductMacros()
+    {
+        var client = _app.CreateUserClient(DatabaseSeeder.OlegUserId);
+        var productName = $"Гранола домашня {Guid.NewGuid():N}";
+
+        var addResp = await client.PostAsJsonAsync("/api/v1/inventory/items", new CreateInventoryItemRequest(
+            HouseholdId: DatabaseSeeder.MainHouseholdId,
+            ProductId: null,
+            ProductName: productName,
+            Location: "Pantry",
+            Quantity: 400m,
+            Unit: "g",
+            ExpiresAt: DateTime.UtcNow.AddDays(30),
+            CaloriesPer100g: 430m,
+            ProteinPer100g: 11.5m,
+            FatPer100g: 14.2m,
+            CarbsPer100g: 64.0m,
+            Brand: "Домашня"
+        ));
+        Assert.Equal(HttpStatusCode.Created, addResp.StatusCode);
+        var item = await addResp.Content.ReadFromJsonAsync<InventoryItemResponse>();
+        Assert.NotNull(item);
+        Assert.Equal(430m, item.CaloriesPer100g);
+        Assert.Equal(11.5m, item.ProteinPer100g);
+        Assert.Equal(14.2m, item.FatPer100g);
+        Assert.Equal(64.0m, item.CarbsPer100g);
     }
 }

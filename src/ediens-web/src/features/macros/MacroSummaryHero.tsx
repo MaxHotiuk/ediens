@@ -1,16 +1,13 @@
 import { useState } from 'react';
 import { MacroProgress } from '../../types/api';
 import { SegmentedNutritionArc } from '../../components/viz/SegmentedNutritionArc';
-import { Button } from '../../components/ui/Button';
-import { RotateCcw, SlidersHorizontal } from 'lucide-react';
+import { Pencil } from 'lucide-react';
 import { formatMacroNumber, formatRemainingText } from './macroUtils';
 import { cn } from '../../lib/utils';
 
 export interface MacroSummaryHeroProps {
   progress: MacroProgress;
   onOpenEditTargets: () => void;
-  onRefresh: () => void;
-  isRefreshing?: boolean;
 }
 
 interface MacroBarConfig {
@@ -28,8 +25,6 @@ const MACRO_BARS: readonly MacroBarConfig[] = [
 export function MacroSummaryHero({
   progress,
   onOpenEditTargets,
-  onRefresh,
-  isRefreshing = false,
 }: MacroSummaryHeroProps) {
   const [arcMode, setArcMode] = useState<'remaining' | 'consumed'>('remaining');
 
@@ -43,47 +38,30 @@ export function MacroSummaryHero({
 
   return (
     <section className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="text-2xl font-bold tracking-tight text-[#F3F6F4]">
-            Макроси та калорії
-          </h1>
-          <p className="mt-0.5 text-xs text-[#7E8B84]">
-            Добовий баланс КБЖВ та швидке логування страв
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={onOpenEditTargets}
-            icon={<SlidersHorizontal className="h-3.5 w-3.5 text-[#C8F560]" />}
-            className="border-white/[0.08] bg-[#151A17] text-[#F3F6F4] hover:border-[#C8F560]/40 hover:bg-[#181E1B]"
-          >
-            Налаштувати цілі
-          </Button>
-
-          <button
-            type="button"
-            onClick={onRefresh}
-            disabled={isRefreshing}
-            aria-label="Оновити дані КБЖВ"
-            title="Оновити дані"
-            className="flex h-8 w-8 items-center justify-center rounded-full border border-white/[0.07] bg-[#151A17] text-[#7E8B84] transition-colors hover:border-white/[0.14] hover:text-[#F3F6F4] disabled:opacity-50"
-          >
-            <RotateCcw className={cn('h-3.5 w-3.5', isRefreshing && 'animate-spin')} />
-          </button>
-        </div>
+      <div className="min-w-0">
+        <h1 className="text-2xl font-bold tracking-tight text-[#F3F6F4]">
+          Макроси та калорії
+        </h1>
       </div>
 
-      <SegmentedNutritionArc
-        current={progress.calories.current}
-        target={progress.calories.target}
-        mode={arcMode}
-        subtitle={caloriesSubtitle}
-        className="lg:grid lg:grid-cols-[290px_1fr] lg:items-center lg:gap-8 [&>div:last-child]:lg:mt-0"
-      >
+      <div className="relative">
+        <button
+          type="button"
+          onClick={onOpenEditTargets}
+          aria-label="Налаштувати цілі"
+          title="Налаштувати цілі"
+          className="absolute top-3.5 right-3.5 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-white/[0.08] bg-[#151A17] text-[#C8F560] transition-colors hover:border-[#C8F560]/45 hover:bg-[#181E1B] active:scale-95"
+        >
+          <Pencil className="h-3.5 w-3.5" />
+        </button>
+
+        <SegmentedNutritionArc
+          current={progress.calories.current}
+          target={progress.calories.target}
+          mode={arcMode}
+          subtitle={caloriesSubtitle}
+          className="lg:grid lg:grid-cols-[290px_1fr] lg:items-center lg:gap-8 [&>div:last-child]:lg:mt-0"
+        >
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] pb-3">
             <div className="inline-flex rounded-full border border-white/[0.07] bg-[#0D110F] p-0.5">
@@ -195,6 +173,7 @@ export function MacroSummaryHero({
           </div>
         </div>
       </SegmentedNutritionArc>
+      </div>
     </section>
   );
 }

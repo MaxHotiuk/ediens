@@ -43,7 +43,10 @@ public class IdempotencyMiddleware
     public async Task InvokeAsync(HttpContext context, IServiceProvider serviceProvider)
     {
         // Ніколи не кешуємо та не перехоплюємо auth-маршрути (токени, кукі, refresh)
-        if (context.Request.Path.StartsWithSegments("/api/v1/auth", StringComparison.OrdinalIgnoreCase))
+        // та stateless AI-аналіз фото/чеків (використовує власний content-hash кеш у Redis)
+        if (context.Request.Path.StartsWithSegments("/api/v1/auth", StringComparison.OrdinalIgnoreCase) ||
+            context.Request.Path.StartsWithSegments("/api/v1/ai", StringComparison.OrdinalIgnoreCase) ||
+            (context.Request.Path.Value?.EndsWith("/receipt/analyze", StringComparison.OrdinalIgnoreCase) ?? false))
         {
             await _next(context);
             return;

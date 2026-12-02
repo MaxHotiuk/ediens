@@ -10,7 +10,13 @@ public record CreateInventoryItemRequest(
     [property: JsonPropertyName("quantity")] decimal Quantity,
     [property: JsonPropertyName("unit")] string Unit,
     [property: JsonPropertyName("expiresAt")] DateTime ExpiresAt,
-    [property: JsonPropertyName("openedAt")] DateTime? OpenedAt = null
+    [property: JsonPropertyName("openedAt")] DateTime? OpenedAt = null,
+    [property: JsonPropertyName("caloriesPer100g")] decimal? CaloriesPer100g = null,
+    [property: JsonPropertyName("proteinPer100g")] decimal? ProteinPer100g = null,
+    [property: JsonPropertyName("fatPer100g")] decimal? FatPer100g = null,
+    [property: JsonPropertyName("carbsPer100g")] decimal? CarbsPer100g = null,
+    [property: JsonPropertyName("barcode")] string? Barcode = null,
+    [property: JsonPropertyName("brand")] string? Brand = null
 );
 
 public record UpdateInventoryItemRequest(

@@ -1,3 +1,4 @@
+using Ediens.Api.Features.Ai;
 using Ediens.Api.Features.Auth;
 using Ediens.Api.Features.Households;
 using Ediens.Api.Features.Inventory;
@@ -31,6 +32,7 @@ public static class EndpointExtensions
         protectedApi.MapProductEndpoints();
         protectedApi.MapShoppingListEndpoints();
         protectedApi.MapHouseholdEndpoints();
+        protectedApi.MapAiEndpoints();
 
         return app;
     }

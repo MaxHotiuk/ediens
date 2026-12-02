@@ -62,6 +62,25 @@ jobs:
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           tags: tag:ci
 
+      - name: Sync runtime secrets to homeserver
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -n "$GEMINI_API_KEY" ]; then
+            printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY" | \
+              ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+              ${{ secrets.SERVER_USER }}@${{ secrets.SERVER_TS_IP }} '
+                set -e
+                mkdir -p /opt/ediens
+                touch /opt/ediens/.env
+                chmod 600 /opt/ediens/.env
+                grep -v "^GEMINI_API_KEY=" /opt/ediens/.env > /opt/ediens/.env.tmp || true
+                cat >> /opt/ediens/.env.tmp
+                mv /opt/ediens/.env.tmp /opt/ediens/.env
+                chmod 600 /opt/ediens/.env
+              '
+          fi
+
       - name: Deploy to homeserver via Tailscale SSH
         run: |
           ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null ${{ secrets.SERVER_USER }}@${{ secrets.SERVER_TS_IP }} << 'EOF'

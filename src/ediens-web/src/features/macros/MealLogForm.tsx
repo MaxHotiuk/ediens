@@ -1,12 +1,25 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { MealType, MeasurementUnit, ProductCatalogItem } from '../../types/api';
+import {
+  MealType,
+  MeasurementUnit,
+  ProductCatalogItem,
+  ShoppingMeasurementUnit,
+  MealPhotoAnalysisResponse,
+} from '../../types/api';
 import { Button } from '../../components/ui/Button';
 import { Badge, FilterChip } from '../../components/ui/Badge';
 import { Input, Select, FormField, FormLabel, FormError } from '../../components/ui/Input';
+import { QuantityStepper } from '../../components/ui/QuantityStepper';
 import { Card, CardHeader, CardTitle, CardContent } from '../../components/ui/Card';
-import { Utensils, Plus, Search, Loader2 } from 'lucide-react';
+import { Utensils, Plus, Search, Loader2, Camera, ImagePlus, Sparkles, X, RefreshCw } from 'lucide-react';
 import { ediensApi, generateUuid, EdiensApiError } from '../../api/client';
-import { calculateMacrosForAmount, inferDefaultUnit } from '../../lib/storageHeuristics';
+import {
+  ALL_UNIT_OPTIONS,
+  calculateMacrosForAmount,
+  inferDefaultUnit,
+  toCanonicalMeasurement,
+} from '../../lib/storageHeuristics';
+import { prepareImageForUpload } from '../../lib/imagePrep';
 import { MEAL_TYPE_LIST } from './macroUtils';
 import { cn } from '../../lib/utils';
 
@@ -21,6 +34,7 @@ export interface MealLogPayload {
   carbs: number;
   idempotencyKey: string;
   loggedAt: string;
+  sourceType?: 'Manual' | 'PhotoAi';
 }
 
 export interface SelectedProductNutrition {
@@ -64,7 +78,7 @@ export function MealLogForm({ onLogMeal, prefill }: MealLogFormProps) {
   const [mealType, setMealType] = useState<MealType>('Breakfast');
   const [productName, setProductName] = useState('');
   const [quantity, setQuantity] = useState<string>('150');
-  const [unit, setUnit] = useState<MeasurementUnit>('g');
+  const [unit, setUnit] = useState<ShoppingMeasurementUnit>('g');
   const [calories, setCalories] = useState<string>('');
   const [protein, setProtein] = useState<string>('');
   const [fat, setFat] = useState<string>('');
@@ -80,17 +94,101 @@ export function MealLogForm({ onLogMeal, prefill }: MealLogFormProps) {
   const [isSearching, setIsSearching] = useState(false);
   const [showDropdown, setShowDropdown] = useState(false);
 
+  // Gemini Vision meal photo analysis state (prefill & confirm, never auto-logs)
+  const [photoFile, setPhotoFile] = useState<File | null>(null);
+  const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
+  const [photoHint, setPhotoHint] = useState('');
+  const [isAnalyzingPhoto, setIsAnalyzingPhoto] = useState(false);
+  const [photoAnalysis, setPhotoAnalysis] = useState<MealPhotoAnalysisResponse | null>(null);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+
   const dropdownRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
   const qtyInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const galleryInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    return () => {
+      if (photoPreviewUrl) {
+        URL.revokeObjectURL(photoPreviewUrl);
+      }
+    };
+  }, [photoPreviewUrl]);
+
+  const runPhotoAnalysis = useCallback(
+    async (fileToAnalyze: File, hintText: string) => {
+      setIsAnalyzingPhoto(true);
+      setPhotoError(null);
+      setError(null);
+
+      try {
+        const result = await ediensApi.ai.analyzeMealPhoto(fileToAnalyze, hintText);
+        setPhotoAnalysis(result);
+        setSelectedProductNutrition(null);
+        setProductName(result.dishName);
+        setQuantity(String(result.quantity));
+        setUnit(result.unit === 'ml' ? 'ml' : result.unit === 'pcs' ? 'pcs' : 'g');
+        setCalories(String(Math.round(result.calories)));
+        setProtein(String(Math.round(result.protein * 10) / 10));
+        setFat(String(Math.round(result.fat * 10) / 10));
+        setCarbs(String(Math.round(result.carbs * 10) / 10));
+        if (result.suggestedMealType) {
+          setMealType(result.suggestedMealType);
+        }
+        setShowDropdown(false);
+        setIsHighlighted(true);
+        setTimeout(() => setIsHighlighted(false), 1200);
+      } catch (err: unknown) {
+        const msg =
+          err instanceof EdiensApiError
+            ? err.problem?.detail || err.message
+            : 'Не вдалося розпізнати страву з фото. Спробуйте інше фото або введіть КБЖВ вручну.';
+        setPhotoError(msg);
+      } finally {
+        setIsAnalyzingPhoto(false);
+      }
+    },
+    []
+  );
+
+  const handlePhotoSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const rawFile = e.target.files?.[0];
+    e.target.value = '';
+    if (!rawFile) return;
+
+    if (photoPreviewUrl) {
+      URL.revokeObjectURL(photoPreviewUrl);
+    }
+
+    const prepared = await prepareImageForUpload(rawFile, {
+      maxDimension: 768,
+      quality: 0.75,
+    });
+    setPhotoFile(prepared.file);
+    setPhotoPreviewUrl(prepared.previewUrl);
+    setPhotoAnalysis(null);
+    await runPhotoAnalysis(prepared.file, photoHint);
+  };
+
+  const handleClearPhoto = () => {
+    if (photoPreviewUrl) {
+      URL.revokeObjectURL(photoPreviewUrl);
+    }
+    setPhotoFile(null);
+    setPhotoPreviewUrl(null);
+    setPhotoAnalysis(null);
+    setPhotoError(null);
+    setPhotoHint('');
+  };
 
   const applyCalculatedMacros = useCallback(
     (
       nutrition: SelectedProductNutrition,
       name: string,
       qtyStr: string,
-      targetUnit: MeasurementUnit
+      targetUnit: ShoppingMeasurementUnit
     ) => {
       const qty = parseFloat(qtyStr);
       const calculated = calculateMacrosForAmount(
@@ -246,7 +344,7 @@ export function MealLogForm({ onLogMeal, prefill }: MealLogFormProps) {
     }
   };
 
-  const handleUnitChange = (nextUnit: MeasurementUnit) => {
+  const handleUnitChange = (nextUnit: ShoppingMeasurementUnit) => {
     setUnit(nextUnit);
     if (selectedProductNutrition) {
       applyCalculatedMacros(selectedProductNutrition, productName, quantity, nextUnit);
@@ -286,17 +384,19 @@ export function MealLogForm({ onLogMeal, prefill }: MealLogFormProps) {
     setIsSubmitting(true);
 
     try {
+      const canonical = toCanonicalMeasurement(qty, unit);
       await onLogMeal({
         mealType,
         productName: productName.trim(),
-        quantity: qty,
-        unit,
+        quantity: canonical.quantity,
+        unit: canonical.unit,
         calories: Math.round(cal),
         protein: Math.round(p * 10) / 10,
         fat: Math.round(f * 10) / 10,
         carbs: Math.round(c * 10) / 10,
         idempotencyKey,
         loggedAt: new Date().toISOString(),
+        sourceType: photoAnalysis ? 'PhotoAi' : 'Manual',
       });
 
       setProductName('');
@@ -306,6 +406,7 @@ export function MealLogForm({ onLogMeal, prefill }: MealLogFormProps) {
       setFat('');
       setCarbs('');
       setShowDropdown(false);
+      handleClearPhoto();
       setIdempotencyKey(generateUuid());
     } catch (err: unknown) {
       const msg =
@@ -350,16 +451,178 @@ export function MealLogForm({ onLogMeal, prefill }: MealLogFormProps) {
             <span>Запис прийому їжі</span>
           </CardTitle>
 
-          {selectedProductNutrition && (
-            <Badge variant="fefo-fresh" className="font-sans text-[11px]">
-              Авто-КБЖВ
-            </Badge>
-          )}
+          <div className="flex items-center gap-1.5">
+            {photoAnalysis && (
+              <Badge variant="fefo-fresh" className="font-sans text-[11px]">
+                <Sparkles className="mr-1 h-3 w-3" />
+                Gemini AI
+              </Badge>
+            )}
+            {selectedProductNutrition && !photoAnalysis && (
+              <Badge variant="fefo-fresh" className="font-sans text-[11px]">
+                Авто-КБЖВ
+              </Badge>
+            )}
+          </div>
         </div>
       </CardHeader>
 
       <CardContent>
         <form onSubmit={handleSubmit} className="space-y-4">
+          {/* Gemini Vision Photo Recognition Block (Prefills Form for Confirmation) */}
+          <div className="rounded-2xl border border-white/[0.07] bg-[#141916] p-3 space-y-2.5">
+            <input
+              ref={cameraInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={handlePhotoSelected}
+              className="hidden"
+              aria-label="Зробити фото страви"
+            />
+            <input
+              ref={galleryInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handlePhotoSelected}
+              className="hidden"
+              aria-label="Завантажити фото страви"
+            />
+
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-[#C8D4CE]">
+                <Sparkles className="h-3.5 w-3.5 text-[#C8F560]" />
+                <span>Розпізнати КБЖВ по фото</span>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={isAnalyzingPhoto || isSubmitting}
+                  icon={<Camera className="h-3.5 w-3.5 text-[#C8F560]" />}
+                  onClick={() => cameraInputRef.current?.click()}
+                  className="h-8 px-2.5 text-xs"
+                >
+                  Камера
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={isAnalyzingPhoto || isSubmitting}
+                  icon={<ImagePlus className="h-3.5 w-3.5 text-[#52D6A8]" />}
+                  onClick={() => galleryInputRef.current?.click()}
+                  className="h-8 px-2.5 text-xs"
+                >
+                  Фото
+                </Button>
+              </div>
+            </div>
+
+            {photoPreviewUrl && (
+              <div className="space-y-2 pt-1">
+                <div className="flex items-start gap-3">
+                  <img
+                    src={photoPreviewUrl}
+                    alt="Фото страви"
+                    className="h-16 w-16 shrink-0 rounded-xl border border-white/[0.08] object-cover"
+                  />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    {isAnalyzingPhoto ? (
+                      <div className="flex items-center gap-2 text-xs text-[#C8F560]">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <span>Gemini аналізує страву та оцінює КБЖВ...</span>
+                      </div>
+                    ) : photoAnalysis ? (
+                      <>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-semibold text-[#F3F6F4]">
+                            Дані підставлено у форму
+                          </span>
+                          <span
+                            className={cn(
+                              'rounded-full px-2 py-0.5 text-[10px] font-medium',
+                              photoAnalysis.confidence === 'high'
+                                ? 'bg-[#52D6A8]/15 text-[#52D6A8]'
+                                : photoAnalysis.confidence === 'low'
+                                  ? 'bg-[#E85D5D]/15 text-[#E85D5D]'
+                                  : 'bg-[#C8F560]/15 text-[#C8F560]'
+                            )}
+                          >
+                            {photoAnalysis.confidence === 'high'
+                              ? 'Висока точність'
+                              : photoAnalysis.confidence === 'low'
+                                ? 'Низька точність'
+                                : 'Середня точність'}
+                          </span>
+                        </div>
+                        {photoAnalysis.assumptions && (
+                          <p className="text-[11px] leading-snug text-[#8D9B93]">
+                            {photoAnalysis.assumptions}
+                          </p>
+                        )}
+                      </>
+                    ) : null}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleClearPhoto}
+                    disabled={isAnalyzingPhoto}
+                    aria-label="Прибрати фото"
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#7E8B84] hover:bg-white/[0.06] hover:text-[#F3F6F4]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                {photoAnalysis && photoAnalysis.components.length > 1 && (
+                  <div className="rounded-xl border border-white/[0.05] bg-[#101512] px-2.5 py-2 space-y-1">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[#7E8B84]">
+                      Розпізнані складові
+                    </div>
+                    {photoAnalysis.components.map((c, idx) => (
+                      <div
+                        key={`${c.name}-${idx}`}
+                        className="flex items-center justify-between gap-2 text-[11px] text-[#A8B5AE]"
+                      >
+                        <span className="truncate">
+                          {c.name} ({c.quantity} {c.unit === 'ml' ? 'мл' : c.unit === 'pcs' ? 'шт' : 'г'})
+                        </span>
+                        <span className="shrink-0 font-mono text-[#C8F560]">
+                          {Math.round(c.calories)} ккал
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    value={photoHint}
+                    onChange={(e) => setPhotoHint(e.target.value)}
+                    placeholder="Уточнення (напр. 250г, без соусу)..."
+                    disabled={isAnalyzingPhoto || isSubmitting}
+                    className="h-8 text-xs"
+                  />
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={!photoFile || isAnalyzingPhoto || isSubmitting}
+                    icon={<RefreshCw className={cn('h-3 w-3', isAnalyzingPhoto && 'animate-spin')} />}
+                    onClick={() => photoFile && runPhotoAnalysis(photoFile, photoHint)}
+                    className="h-8 shrink-0 px-2.5 text-xs"
+                  >
+                    Уточнити
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {photoError && <FormError message={photoError} />}
+          </div>
           <div className="space-y-2">
             <FormLabel uppercase>Прийом їжі</FormLabel>
             <div className="flex flex-wrap gap-2">
@@ -445,26 +708,28 @@ export function MealLogForm({ onLogMeal, prefill }: MealLogFormProps) {
               <FormLabel htmlFor="meal-qty" required>
                 Порція
               </FormLabel>
-              <div className="grid grid-cols-[1fr_92px] gap-2">
-                <Input
-                  ref={qtyInputRef}
+              <div className="grid grid-cols-[1fr_84px] gap-2">
+                <QuantityStepper
+                  inputRef={qtyInputRef}
                   id="meal-qty"
-                  type="number"
-                  min="0.1"
-                  step="any"
+                  unit={unit}
+                  min={0.1}
                   value={quantity}
                   disabled={isSubmitting}
-                  onChange={(e) => handleQuantityChange(e.target.value)}
+                  onChange={(val) => handleQuantityChange(val)}
                 />
                 <Select
+                  pill
                   aria-label="Одиниця виміру"
                   value={unit}
                   disabled={isSubmitting}
-                  onChange={(e) => handleUnitChange(e.target.value as MeasurementUnit)}
+                  onChange={(e) => handleUnitChange(e.target.value as ShoppingMeasurementUnit)}
                 >
-                  <option value="g">г</option>
-                  <option value="ml">мл</option>
-                  <option value="pcs">шт</option>
+                  {ALL_UNIT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.shortLabel}
+                    </option>
+                  ))}
                 </Select>
               </div>
             </FormField>

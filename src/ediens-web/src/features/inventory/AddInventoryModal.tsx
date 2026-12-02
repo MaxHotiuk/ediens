@@ -2,17 +2,21 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Modal } from '../../components/ui/Modal';
 import { Button } from '../../components/ui/Button';
 import { FilterChip } from '../../components/ui/Badge';
+import { cn } from '../../lib/utils';
 import { Input, Select, FormField, FormLabel, FormError } from '../../components/ui/Input';
+import { QuantityStepper } from '../../components/ui/QuantityStepper';
 import {
   StorageLocation,
-  MeasurementUnit,
+  ShoppingMeasurementUnit,
   CreateInventoryItemRequest,
   ProductCatalogItem,
 } from '../../types/api';
 import { ediensApi, getActiveHouseholdId, EdiensApiError } from '../../api/client';
 import {
+  ALL_UNIT_OPTIONS,
   getSmartStorageDefaults,
   inferDefaultUnit,
+  toCanonicalMeasurement,
   toEndOfDayUtcIso,
 } from '../../lib/storageHeuristics';
 import {
@@ -26,6 +30,8 @@ import {
   AlertCircle,
   Loader2,
   Calendar,
+  Flame,
+  Calculator,
 } from 'lucide-react';
 
 export interface AddInventoryModalProps {
@@ -52,14 +58,22 @@ export function AddInventoryModal({ isOpen, householdId, onClose, onAdd }: AddIn
   const [productId, setProductId] = useState<string | null>(null);
   const [selectedProductName, setSelectedProductName] = useState<string | null>(null);
   const [productName, setProductName] = useState('');
+  const [brand, setBrand] = useState('');
+  const [caloriesInput, setCaloriesInput] = useState('');
+  const [proteinInput, setProteinInput] = useState('');
+  const [fatInput, setFatInput] = useState('');
+  const [carbsInput, setCarbsInput] = useState('');
+  const [macrosDirty, setMacrosDirty] = useState(false);
+  const [macrosFromCatalog, setMacrosFromCatalog] = useState(false);
   const [location, setLocation] = useState<StorageLocation>('Fridge');
   const [quantity, setQuantity] = useState<string>('500');
-  const [unit, setUnit] = useState<MeasurementUnit>('g');
+  const [unit, setUnit] = useState<ShoppingMeasurementUnit>('g');
   const [expiresAtDate, setExpiresAtDate] = useState<string>(() => addDaysFromTodayStr(7));
 
   const [errorName, setErrorName] = useState<string | null>(null);
   const [errorQuantity, setErrorQuantity] = useState<string | null>(null);
   const [errorExpiresAt, setErrorExpiresAt] = useState<string | null>(null);
+  const [errorMacros, setErrorMacros] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -118,10 +132,23 @@ export function AddInventoryModal({ isOpen, householdId, onClose, onAdd }: AddIn
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  const formatMacroInput = (val: number | undefined | null): string => {
+    if (val === undefined || val === null || Number.isNaN(val)) return '';
+    return String(Number(val.toFixed(1)));
+  };
+
   const handleSelectProduct = (product: ProductCatalogItem) => {
     setProductName(product.name);
     setSelectedProductName(product.name);
     setProductId(product.id ?? null);
+    setBrand(product.brand || '');
+    setCaloriesInput(formatMacroInput(product.caloriesPer100g));
+    setProteinInput(formatMacroInput(product.proteinPer100g));
+    setFatInput(formatMacroInput(product.fatPer100g));
+    setCarbsInput(formatMacroInput(product.carbsPer100g));
+    setMacrosFromCatalog(true);
+    setMacrosDirty(false);
+    setErrorMacros(null);
     if (product.barcode) setBarcode(product.barcode);
     setShowProductDropdown(false);
     setErrorName(null);
@@ -150,6 +177,14 @@ export function AddInventoryModal({ isOpen, householdId, onClose, onAdd }: AddIn
       setProductName(product.name);
       setSelectedProductName(product.name);
       setProductId(resolvedId);
+      setBrand(product.brand || '');
+      setCaloriesInput(formatMacroInput(product.caloriesPer100g));
+      setProteinInput(formatMacroInput(product.proteinPer100g));
+      setFatInput(formatMacroInput(product.fatPer100g));
+      setCarbsInput(formatMacroInput(product.carbsPer100g));
+      setMacrosFromCatalog(true);
+      setMacrosDirty(!resolvedId);
+      setErrorMacros(null);
       setBarcode(code);
 
       applySmartDefaults(product.name);
@@ -177,6 +212,13 @@ export function AddInventoryModal({ isOpen, householdId, onClose, onAdd }: AddIn
     setProductId(null);
     setSelectedProductName(null);
     setProductName('');
+    setBrand('');
+    setCaloriesInput('');
+    setProteinInput('');
+    setFatInput('');
+    setCarbsInput('');
+    setMacrosDirty(false);
+    setMacrosFromCatalog(false);
     setLocation('Fridge');
     setQuantity('500');
     setUnit('g');
@@ -184,9 +226,25 @@ export function AddInventoryModal({ isOpen, householdId, onClose, onAdd }: AddIn
     setErrorName(null);
     setErrorQuantity(null);
     setErrorExpiresAt(null);
+    setErrorMacros(null);
     setSubmitError(null);
     setShowProductDropdown(false);
   };
+
+  const parsedProtein = parseFloat(proteinInput);
+  const parsedFat = parseFloat(fatInput);
+  const parsedCarbs = parseFloat(carbsInput);
+  const hasBfcValues =
+    (!Number.isNaN(parsedProtein) && parsedProtein > 0) ||
+    (!Number.isNaN(parsedFat) && parsedFat > 0) ||
+    (!Number.isNaN(parsedCarbs) && parsedCarbs > 0);
+  const estimatedKcal = hasBfcValues
+    ? Math.round(
+        (Number.isNaN(parsedProtein) ? 0 : Math.max(0, parsedProtein)) * 4 +
+          (Number.isNaN(parsedFat) ? 0 : Math.max(0, parsedFat)) * 9 +
+          (Number.isNaN(parsedCarbs) ? 0 : Math.max(0, parsedCarbs)) * 4
+      )
+    : null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -215,6 +273,54 @@ export function AddInventoryModal({ isOpen, householdId, onClose, onAdd }: AddIn
       setErrorExpiresAt(null);
     }
 
+    const anyMacroEntered =
+      caloriesInput.trim() !== '' ||
+      proteinInput.trim() !== '' ||
+      fatInput.trim() !== '' ||
+      carbsInput.trim() !== '';
+
+    let macroPayload: {
+      caloriesPer100g?: number;
+      proteinPer100g?: number;
+      fatPer100g?: number;
+      carbsPer100g?: number;
+    } = {};
+
+    if (anyMacroEntered && (macrosDirty || !productId)) {
+      const cal = caloriesInput.trim() === '' ? 0 : parseFloat(caloriesInput);
+      const pro = proteinInput.trim() === '' ? 0 : parseFloat(proteinInput);
+      const fat = fatInput.trim() === '' ? 0 : parseFloat(fatInput);
+      const crb = carbsInput.trim() === '' ? 0 : parseFloat(carbsInput);
+
+      if (
+        Number.isNaN(cal) ||
+        cal < 0 ||
+        cal > 1000 ||
+        Number.isNaN(pro) ||
+        pro < 0 ||
+        pro > 100 ||
+        Number.isNaN(fat) ||
+        fat < 0 ||
+        fat > 100 ||
+        Number.isNaN(crb) ||
+        crb < 0 ||
+        crb > 100
+      ) {
+        setErrorMacros('Калорії: 0–1000 ккал; білки, жири та вуглеводи: 0–100 г на 100 г.');
+        hasError = true;
+      } else {
+        setErrorMacros(null);
+        macroPayload = {
+          caloriesPer100g: cal,
+          proteinPer100g: pro,
+          fatPer100g: fat,
+          carbsPer100g: crb,
+        };
+      }
+    } else {
+      setErrorMacros(null);
+    }
+
     if (hasError) return;
 
     const expiresAt = toEndOfDayUtcIso(expiresAtDate);
@@ -222,15 +328,23 @@ export function AddInventoryModal({ isOpen, householdId, onClose, onAdd }: AddIn
 
     setIsSubmitting(true);
     try {
+      const canonical = toCanonicalMeasurement(qty, unit);
       await onAdd({
         householdId: activeHouseholdId,
         productId: productId || null,
         productName: productName.trim(),
         location,
-        quantity: qty,
-        unit,
+        quantity: canonical.quantity,
+        unit: canonical.unit,
         expiresAt,
+        ...macroPayload,
+        barcode: barcode.trim() || undefined,
+        brand: brand.trim() || undefined,
       });
+
+      if (macrosDirty || !productId) {
+        window.dispatchEvent(new CustomEvent('ediens:products-updated'));
+      }
 
       resetForm();
       onClose();
@@ -362,6 +476,7 @@ export function AddInventoryModal({ isOpen, householdId, onClose, onAdd }: AddIn
                   if (selectedProductName && val.trim() !== selectedProductName) {
                     setProductId(null);
                     setSelectedProductName(null);
+                    setMacrosFromCatalog(false);
                   }
                   if (errorName) setErrorName(null);
                   if (submitError) setSubmitError(null);
@@ -414,49 +529,193 @@ export function AddInventoryModal({ isOpen, householdId, onClose, onAdd }: AddIn
           )}
         </div>
 
+        {/* Manual / Editable Macros per 100g */}
+        <div className="p-3.5 rounded-2xl bg-[#111613] border border-white/[0.06] space-y-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5">
+              <Flame className="h-4 w-4 text-[#C8F560] shrink-0" />
+              <span className="text-xs font-medium text-[#D7DFDA]">КБЖВ на 100 г</span>
+              {macrosDirty ? (
+                <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#C8F560]/15 text-[#C8F560] border border-[#C8F560]/25">
+                  Змінено
+                </span>
+              ) : macrosFromCatalog ? (
+                <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#52D6A8]/12 text-[#52D6A8] border border-[#52D6A8]/25">
+                  З каталогу
+                </span>
+              ) : (
+                <span className="text-[10px] text-[#7E8B84]">Введіть вручну</span>
+              )}
+            </div>
+
+            {estimatedKcal !== null && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCaloriesInput(String(estimatedKcal));
+                  setMacrosDirty(true);
+                  setErrorMacros(null);
+                }}
+                title="Підставити калорії за формулою 4·Б + 9·Ж + 4·В"
+                className="inline-flex items-center gap-1 rounded-full border border-white/[0.08] bg-[#181E1B] px-2.5 py-1 text-[11px] font-mono text-[#C8F560] hover:border-[#C8F560]/40 transition-colors"
+              >
+                <Calculator className="h-3 w-3" />
+                <span>≈ {estimatedKcal} ккал</span>
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <FormField>
+              <FormLabel htmlFor="add-macro-calories" className="text-[11px] text-[#A8B5AE]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#C8F560]" aria-hidden="true" />
+                Калорії
+              </FormLabel>
+              <Input
+                id="add-macro-calories"
+                type="number"
+                inputMode="decimal"
+                step="any"
+                min="0"
+                max="1000"
+                placeholder="0"
+                suffix="ккал"
+                value={caloriesInput}
+                onChange={(e) => {
+                  setCaloriesInput(e.target.value);
+                  setMacrosDirty(true);
+                  if (errorMacros) setErrorMacros(null);
+                }}
+                className="font-mono text-base sm:text-xs py-2"
+              />
+            </FormField>
+
+            <FormField>
+              <FormLabel htmlFor="add-macro-protein" className="text-[11px] text-[#A8B5AE]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#E85D5D]" aria-hidden="true" />
+                Білки
+              </FormLabel>
+              <Input
+                id="add-macro-protein"
+                type="number"
+                inputMode="decimal"
+                step="any"
+                min="0"
+                max="100"
+                placeholder="0"
+                suffix="г"
+                value={proteinInput}
+                onChange={(e) => {
+                  setProteinInput(e.target.value);
+                  setMacrosDirty(true);
+                  if (errorMacros) setErrorMacros(null);
+                }}
+                className="font-mono text-base sm:text-xs py-2"
+              />
+            </FormField>
+
+            <FormField>
+              <FormLabel htmlFor="add-macro-fat" className="text-[11px] text-[#A8B5AE]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#9FE870]" aria-hidden="true" />
+                Жири
+              </FormLabel>
+              <Input
+                id="add-macro-fat"
+                type="number"
+                inputMode="decimal"
+                step="any"
+                min="0"
+                max="100"
+                placeholder="0"
+                suffix="г"
+                value={fatInput}
+                onChange={(e) => {
+                  setFatInput(e.target.value);
+                  setMacrosDirty(true);
+                  if (errorMacros) setErrorMacros(null);
+                }}
+                className="font-mono text-base sm:text-xs py-2"
+              />
+            </FormField>
+
+            <FormField>
+              <FormLabel htmlFor="add-macro-carbs" className="text-[11px] text-[#A8B5AE]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#9B8AFB]" aria-hidden="true" />
+                Вуглеводи
+              </FormLabel>
+              <Input
+                id="add-macro-carbs"
+                type="number"
+                inputMode="decimal"
+                step="any"
+                min="0"
+                max="100"
+                placeholder="0"
+                suffix="г"
+                value={carbsInput}
+                onChange={(e) => {
+                  setCarbsInput(e.target.value);
+                  setMacrosDirty(true);
+                  if (errorMacros) setErrorMacros(null);
+                }}
+                className="font-mono text-base sm:text-xs py-2"
+              />
+            </FormField>
+          </div>
+
+          <FormError message={errorMacros} />
+        </div>
+
         {/* Storage Location Selector */}
-        <FormField>
-          <FormLabel>Локація зберігання</FormLabel>
-          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+        <div className="flex items-center justify-between gap-3">
+          <FormLabel className="mb-0">Локація зберігання</FormLabel>
+          <div className="flex items-center gap-1.5 shrink-0">
             {(
               [
-                { id: 'Fridge', label: 'Холодильник', icon: <Refrigerator className="h-3.5 w-3.5" /> },
-                { id: 'Freezer', label: 'Морозилка', icon: <Snowflake className="h-3.5 w-3.5" /> },
-                { id: 'Pantry', label: 'Комора', icon: <Archive className="h-3.5 w-3.5" /> },
+                { id: 'Fridge', label: 'Холодильник', icon: <Refrigerator className="h-4 w-4" /> },
+                { id: 'Freezer', label: 'Морозилка', icon: <Snowflake className="h-4 w-4" /> },
+                { id: 'Pantry', label: 'Комора', icon: <Archive className="h-4 w-4" /> },
               ] as const
-            ).map((loc) => (
-              <FilterChip
-                key={loc.id}
-                active={location === loc.id}
-                icon={loc.icon}
-                onClick={() => setLocation(loc.id)}
-              >
-                {loc.label}
-              </FilterChip>
-            ))}
+            ).map((loc) => {
+              const isActive = location === loc.id;
+              return (
+                <button
+                  key={loc.id}
+                  type="button"
+                  onClick={() => setLocation(loc.id)}
+                  aria-label={loc.label}
+                  title={loc.label}
+                  aria-pressed={isActive}
+                  className={cn(
+                    'h-9 w-9 rounded-full flex items-center justify-center border transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#52D6A8]/50',
+                    isActive
+                      ? 'bg-[#C8F560]/15 border-[#C8F560]/45 text-[#C8F560]'
+                      : 'bg-[#151A17] border-white/[0.08] text-[#8D9B93] hover:text-[#F3F6F4] hover:border-white/[0.14]'
+                  )}
+                >
+                  {loc.icon}
+                </button>
+              );
+            })}
           </div>
-        </FormField>
+        </div>
 
         {/* Quantity & Unit */}
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-[1fr_132px] gap-3">
           <FormField>
             <FormLabel htmlFor="quantity" required>
               Кількість
             </FormLabel>
-            <Input
+            <QuantityStepper
               id="quantity"
-              pill
-              type="number"
-              step="any"
-              min="0.01"
+              unit={unit}
               value={quantity}
-              onChange={(e) => {
-                setQuantity(e.target.value);
+              onChange={(val) => {
+                setQuantity(val);
                 if (errorQuantity) setErrorQuantity(null);
                 if (submitError) setSubmitError(null);
               }}
               error={Boolean(errorQuantity)}
-              className="font-mono"
             />
             <FormError message={errorQuantity} />
           </FormField>
@@ -467,11 +726,23 @@ export function AddInventoryModal({ isOpen, householdId, onClose, onAdd }: AddIn
               id="unit"
               pill
               value={unit}
-              onChange={(e) => setUnit(e.target.value as MeasurementUnit)}
+              onChange={(e) => {
+                const nextUnit = e.target.value as ShoppingMeasurementUnit;
+                const wasLarge = unit === 'g' || unit === 'ml';
+                const isLarge = nextUnit === 'g' || nextUnit === 'ml';
+                if (!wasLarge && isLarge && quantity === '1') {
+                  setQuantity('100');
+                } else if (wasLarge && !isLarge && quantity === '100') {
+                  setQuantity('1');
+                }
+                setUnit(nextUnit);
+              }}
             >
-              <option value="g">грами (г)</option>
-              <option value="ml">мілілітри (мл)</option>
-              <option value="pcs">штуки (шт)</option>
+              {ALL_UNIT_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.fullLabel}
+                </option>
+              ))}
             </Select>
           </FormField>
         </div>
