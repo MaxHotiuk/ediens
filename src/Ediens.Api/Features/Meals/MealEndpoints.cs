@@ -1,3 +1,5 @@
+using System.Globalization;
+using Ediens.Api.Common.Domain;
 using Ediens.Api.Common.Errors;
 using Ediens.Api.Data;
 using Ediens.Api.Entities;
@@ -11,19 +13,10 @@ namespace Ediens.Api.Features.Meals;
 
 public static class MealEndpoints
 {
-    public static decimal GetPieceWeightRatio(string productName)
-    {
-        var name = (productName ?? string.Empty).ToLowerInvariant();
-        if (name.Contains("яйц") || name.Contains("egg")) return 0.55m; // ~55g per egg
-        if (name.Contains("банан") || name.Contains("banana")) return 1.20m; // ~120g per banana
-        if (name.Contains("яблук") || name.Contains("apple")) return 1.50m; // ~150g per apple
-        if (name.Contains("апельсин") || name.Contains("orange")) return 1.50m; // ~150g per orange
-        if (name.Contains("авокадо") || name.Contains("avocado")) return 1.50m; // ~150g per avocado
-        if (name.Contains("йогурт") || name.Contains("yogurt")) return 1.25m; // ~125g per cup
-        if (name.Contains("батончик") || name.Contains("bar")) return 0.50m; // ~50g per bar
-        if (name.Contains("скибк") || name.Contains("хліб") || name.Contains("bread") || name.Contains("toast")) return 0.35m; // ~35g per slice
-        return 1.0m; // fallback: 100g per piece
-    }
+    private static readonly string[] ValidMealTypes = ["Breakfast", "Lunch", "Dinner", "Snack"];
+
+    public static decimal GetPieceWeightRatio(string productName) =>
+        UnitHelper.GetPieceWeightRatio(productName);
 
     public static IEndpointRouteBuilder MapMealEndpoints(this IEndpointRouteBuilder endpoints)
     {
@@ -44,18 +37,19 @@ public static class MealEndpoints
                     context.Request.Path,
                     errors: new Dictionary<string, string[]>
                     {
-                        ["items"] = new[] { "Meal log must include at least one item." }
+                        ["items"] = ["Meal log must include at least one item."]
                     });
             }
 
-            var validMealTypes = new[] { "Breakfast", "Lunch", "Dinner", "Snack" };
-            if (!validMealTypes.Contains(request.MealType, StringComparer.OrdinalIgnoreCase))
+            var normalizedMealType = ValidMealTypes.FirstOrDefault(
+                t => string.Equals(t, request.MealType?.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (normalizedMealType == null)
             {
                 return EdiensResults.ValidationProblem(
                     context.Request.Path,
                     errors: new Dictionary<string, string[]>
                     {
-                        ["mealType"] = new[] { $"MealType '{request.MealType}' is invalid. Permitted: Breakfast, Lunch, Dinner, Snack." }
+                        ["mealType"] = [$"MealType '{request.MealType}' is invalid. Permitted: Breakfast, Lunch, Dinner, Snack."]
                     });
             }
 
@@ -69,14 +63,19 @@ public static class MealEndpoints
 
             foreach (var itemInput in request.Items)
             {
-                if (itemInput.Quantity <= 0 || string.IsNullOrWhiteSpace(itemInput.ProductName))
+                var itemErrors = ValidateMealItemInput(itemInput, request.Items.Count == 1 ? request : null);
+                if (itemErrors.Count > 0)
+                {
+                    return EdiensResults.ValidationProblem(context.Request.Path, errors: itemErrors);
+                }
+
+                if (!UnitHelper.TryNormalizeToBaseUnit(itemInput.Unit, itemInput.Quantity, out var normalizedUnit, out var normalizedQuantity))
                 {
                     return EdiensResults.ValidationProblem(
                         context.Request.Path,
                         errors: new Dictionary<string, string[]>
                         {
-                            ["quantity"] = new[] { "Quantity must be greater than 0." },
-                            ["productName"] = new[] { "ProductName is required." }
+                            ["unit"] = [$"Unit '{itemInput.Unit}' is invalid. Permitted: g, kg, ml, l, pcs."]
                         });
                 }
 
@@ -88,8 +87,9 @@ public static class MealEndpoints
 
                 if (product == null)
                 {
+                    var normalizedName = itemInput.ProductName.Trim().ToLower();
                     product = await db.Products.FirstOrDefaultAsync(
-                        p => p.Name.ToLower() == itemInput.ProductName.ToLower(), ct);
+                        p => p.Name.ToLower() == normalizedName, ct);
                 }
 
                 decimal itemCal;
@@ -112,9 +112,9 @@ public static class MealEndpoints
 
                     if (product == null)
                     {
-                        decimal normRatio = itemInput.Unit.Equals("pcs", StringComparison.OrdinalIgnoreCase)
-                            ? (itemInput.Quantity > 0 ? itemInput.Quantity * GetPieceWeightRatio(itemInput.ProductName) : 1m)
-                            : (itemInput.Quantity > 0 ? itemInput.Quantity / 100.0m : 1m);
+                        decimal normRatio = normalizedUnit == "pcs"
+                            ? normalizedQuantity * UnitHelper.GetPieceWeightRatio(itemInput.ProductName)
+                            : normalizedQuantity / 100.0m;
 
                         product = new Product
                         {
@@ -150,9 +150,9 @@ public static class MealEndpoints
                         await db.SaveChangesAsync(ct);
                     }
 
-                    decimal ratio = itemInput.Unit.Equals("pcs", StringComparison.OrdinalIgnoreCase)
-                        ? itemInput.Quantity * GetPieceWeightRatio(product.Name)
-                        : itemInput.Quantity / 100.0m;
+                    decimal ratio = normalizedUnit == "pcs"
+                        ? normalizedQuantity * UnitHelper.GetPieceWeightRatio(product.Name)
+                        : normalizedQuantity / 100.0m;
 
                     itemCal = Math.Round(product.CaloriesPer100g * ratio, 1);
                     itemProt = Math.Round(product.ProteinPer100g * ratio, 1);
@@ -171,8 +171,8 @@ public static class MealEndpoints
                     MealLogId = mealLogId,
                     ProductId = product.Id,
                     Product = product,
-                    Quantity = itemInput.Quantity,
-                    Unit = itemInput.Unit,
+                    Quantity = normalizedQuantity,
+                    Unit = normalizedUnit,
                     Calories = itemCal,
                     Protein = itemProt,
                     Fat = itemFat,
@@ -180,10 +180,19 @@ public static class MealEndpoints
                 });
             }
 
-            // Отримуємо або створюємо цільовий профіль користувача
+            var effectiveLoggedAt = request.LoggedAt == default
+                ? DateTime.UtcNow
+                : (request.LoggedAt.Kind == DateTimeKind.Unspecified
+                    ? DateTime.SpecifyKind(request.LoggedAt, DateTimeKind.Utc)
+                    : request.LoggedAt.ToUniversalTime());
+
+            var logDateOnly = DateOnly.FromDateTime(effectiveLoggedAt);
+
+            // Отримуємо цільовий профіль користувача, чинний на дату прийому їжі
             var target = await db.NutritionTargets
-                .Where(t => t.UserId == userId)
+                .Where(t => t.UserId == userId && t.EffectiveFrom <= logDateOnly)
                 .OrderByDescending(t => t.EffectiveFrom)
+                .ThenByDescending(t => t.CreatedAt)
                 .FirstOrDefaultAsync(ct);
 
             var targetCalories = target?.TargetCalories ?? 2200.0m;
@@ -191,8 +200,8 @@ public static class MealEndpoints
             var targetFat = target?.TargetFat ?? 65.0m;
             var targetCarbs = target?.TargetCarbs ?? 240.0m;
 
-            // Підрахунок споживання за день
-            var logDate = request.LoggedAt.Date.ToUniversalTime();
+            // Підрахунок споживання за UTC-день
+            var logDate = effectiveLoggedAt.Date;
             var nextDate = logDate.AddDays(1);
 
             var existingMeals = await db.MealLogs
@@ -223,8 +232,8 @@ public static class MealEndpoints
             {
                 Id = mealLogId,
                 UserId = userId,
-                MealType = request.MealType,
-                LoggedAt = request.LoggedAt.ToUniversalTime(),
+                MealType = normalizedMealType,
+                LoggedAt = effectiveLoggedAt,
                 Calories = totalCalories,
                 Protein = totalProtein,
                 Fat = totalFat,
@@ -262,15 +271,31 @@ public static class MealEndpoints
             EdiensDbContext db,
             CancellationToken ct) =>
         {
-            var effectiveUserId = userId ?? UserContext.GetCurrentUserId(context);
+            var currentUserId = UserContext.GetCurrentUserId(context);
+            if (userId.HasValue && userId.Value != currentUserId)
+            {
+                return EdiensResults.Forbidden(
+                    context.Request.Path,
+                    "Access to another user's meal logs is forbidden.");
+            }
 
             var query = db.MealLogs
                 .Include(m => m.Items)
                 .ThenInclude(i => i.Product)
-                .Where(m => m.UserId == effectiveUserId);
+                .Where(m => m.UserId == currentUserId);
 
-            if (!string.IsNullOrWhiteSpace(date) && DateOnly.TryParse(date, out var parsedDate))
+            if (!string.IsNullOrWhiteSpace(date))
             {
+                if (!DateOnly.TryParse(date, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
+                {
+                    return EdiensResults.ValidationProblem(
+                        context.Request.Path,
+                        errors: new Dictionary<string, string[]>
+                        {
+                            ["date"] = [$"Invalid date '{date}'. Expected format: YYYY-MM-DD."]
+                        });
+                }
+
                 var dayStart = parsedDate.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
                 var dayEnd = dayStart.AddDays(1);
                 query = query.Where(m => m.LoggedAt >= dayStart && m.LoggedAt < dayEnd);
@@ -338,5 +363,36 @@ public static class MealEndpoints
         .WithSummary("Видалити запис прийому їжі");
 
         return endpoints;
+    }
+
+    private static Dictionary<string, string[]> ValidateMealItemInput(MealLogItemInput itemInput, CreateMealLogRequest? topLevelRequest)
+    {
+        var errors = new Dictionary<string, string[]>();
+
+        if (itemInput.Quantity <= 0)
+        {
+            errors["quantity"] = ["Quantity must be greater than 0."];
+        }
+
+        if (string.IsNullOrWhiteSpace(itemInput.ProductName))
+        {
+            errors["productName"] = ["ProductName is required."];
+        }
+        else if (itemInput.ProductName.Trim().Length > 255)
+        {
+            errors["productName"] = ["ProductName cannot exceed 255 characters."];
+        }
+
+        var cal = itemInput.Calories ?? topLevelRequest?.Calories;
+        var prot = itemInput.Protein ?? topLevelRequest?.Protein;
+        var fat = itemInput.Fat ?? topLevelRequest?.Fat;
+        var carbs = itemInput.Carbs ?? topLevelRequest?.Carbs;
+
+        if (cal.HasValue && cal.Value < 0) errors["calories"] = ["Calories cannot be negative."];
+        if (prot.HasValue && prot.Value < 0) errors["protein"] = ["Protein cannot be negative."];
+        if (fat.HasValue && fat.Value < 0) errors["fat"] = ["Fat cannot be negative."];
+        if (carbs.HasValue && carbs.Value < 0) errors["carbs"] = ["Carbs cannot be negative."];
+
+        return errors;
     }
 }

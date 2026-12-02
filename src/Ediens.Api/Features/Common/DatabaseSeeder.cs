@@ -1,7 +1,9 @@
 using Ediens.Api.Data;
 using Ediens.Api.Entities;
+using Ediens.Api.Features.Auth;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Ediens.Api.Features.Common;
 
@@ -39,37 +41,57 @@ public static class DatabaseSeeder
     public static readonly Guid ChickenPastaRecipeId = Guid.Parse("0192e2b8-1234-7111-9988-bbccddeeff05");
     public static readonly Guid BuckwheatBowlRecipeId = Guid.Parse("0192e2b8-1234-7111-9988-bbccddeeff06");
 
-    public static async Task SeedAsync(EdiensDbContext db)
+    public static async Task SeedAsync(EdiensDbContext db, IPasswordHashingService? passwordHasher = null)
     {
-        // 1. Користувачі
-        if (!await db.Users.AnyAsync(u => u.Id == OlegUserId))
+        var hasher = passwordHasher ?? new PasswordHashingService(Options.Create(new AuthSettings()));
+
+        // 1. Користувачі (з реальними Argon2id хешами паролів)
+        var seedUsers = new (Guid Id, string Email, string Password, string DisplayName)[]
         {
-            db.Users.AddRange(
-                new User
+            (OlegUserId, "oleg@ediens.app", "EdiensOleg2026!", "Олег"),
+            (AnnaUserId, "anna@ediens.app", "EdiensAnna2026!", "Анна"),
+            (StrangerUserId, "stranger@ediens.app", "EdiensStranger2026!", "Гість")
+        };
+
+        var seedUserIds = seedUsers.Select(u => u.Id).ToList();
+        var existingUsers = await db.Users
+            .Where(u => seedUserIds.Contains(u.Id))
+            .ToDictionaryAsync(u => u.Id);
+
+        var usersChanged = false;
+        var now = DateTime.UtcNow;
+
+        foreach (var seed in seedUsers)
+        {
+            if (!existingUsers.TryGetValue(seed.Id, out var existing))
+            {
+                db.Users.Add(new User
                 {
-                    Id = OlegUserId,
-                    Email = "oleg@ediens.app",
-                    PasswordHash = "hash_oleg_demo",
-                    CreatedAt = DateTime.UtcNow,
-                    UpdatedAt = DateTime.UtcNow
-                },
-                new User
+                    Id = seed.Id,
+                    Email = seed.Email,
+                    PasswordHash = hasher.HashPassword(seed.Password),
+                    DisplayName = seed.DisplayName,
+                    SecurityStamp = Guid.NewGuid().ToString("N"),
+                    CreatedAt = now,
+                    UpdatedAt = now
+                });
+                usersChanged = true;
+            }
+            else if (!existing.PasswordHash.StartsWith("$argon2id$", StringComparison.Ordinal))
+            {
+                existing.PasswordHash = hasher.HashPassword(seed.Password);
+                existing.DisplayName ??= seed.DisplayName;
+                if (string.IsNullOrWhiteSpace(existing.SecurityStamp))
                 {
-                    Id = AnnaUserId,
-                    Email = "anna@ediens.app",
-                    PasswordHash = "hash_anna_demo",
-                    CreatedAt = DateTime.UtcNow,
-                    UpdatedAt = DateTime.UtcNow
-                },
-                new User
-                {
-                    Id = StrangerUserId,
-                    Email = "stranger@ediens.app",
-                    PasswordHash = "hash_stranger_demo",
-                    CreatedAt = DateTime.UtcNow,
-                    UpdatedAt = DateTime.UtcNow
+                    existing.SecurityStamp = Guid.NewGuid().ToString("N");
                 }
-            );
+                existing.UpdatedAt = now;
+                usersChanged = true;
+            }
+        }
+
+        if (usersChanged)
+        {
             await db.SaveChangesAsync();
         }
 
@@ -504,6 +526,9 @@ public static class DatabaseSeeder
         // 7. Складські запаси (Inventory Items) - FEFO облік з різними строками придатності
         if (!await db.InventoryItems.AnyAsync(i => i.HouseholdId == MainHouseholdId))
         {
+            var isRelational = db.Database.IsRelational();
+            var inMemoryVersion = isRelational ? 0u : 1u;
+
             db.InventoryItems.AddRange(
                 // 1) Expired (< 0 годин): Шпинат прострочений на 2 дні
                 new InventoryItem
@@ -517,7 +542,8 @@ public static class DatabaseSeeder
                     ExpiresAt = DateTime.UtcNow.AddDays(-2),
                     OpenedAt = DateTime.UtcNow.AddDays(-3),
                     CreatedAt = DateTime.UtcNow.AddDays(-3),
-                    UpdatedAt = DateTime.UtcNow.AddDays(-3)
+                    UpdatedAt = DateTime.UtcNow.AddDays(-3),
+                    Version = inMemoryVersion
                 },
                 // 2) Critical (< 24 годин): Молоко збігає через 14 годин
                 new InventoryItem
@@ -531,7 +557,8 @@ public static class DatabaseSeeder
                     ExpiresAt = DateTime.UtcNow.AddHours(14),
                     OpenedAt = DateTime.UtcNow.AddDays(-2),
                     CreatedAt = DateTime.UtcNow.AddDays(-2),
-                    UpdatedAt = DateTime.UtcNow.AddDays(-2)
+                    UpdatedAt = DateTime.UtcNow.AddDays(-2),
+                    Version = inMemoryVersion
                 },
                 // 3) Expiring Soon (1-3 дні): Куряче філе збігає через 2 дні (150г)
                 new InventoryItem
@@ -545,7 +572,8 @@ public static class DatabaseSeeder
                     ExpiresAt = DateTime.UtcNow.AddDays(2),
                     OpenedAt = null,
                     CreatedAt = DateTime.UtcNow.AddDays(-1),
-                    UpdatedAt = DateTime.UtcNow.AddDays(-1)
+                    UpdatedAt = DateTime.UtcNow.AddDays(-1),
+                    Version = inMemoryVersion
                 },
                 // 4) Fresh (Pantry, 3 місяці): Вівсяні пластівці
                 new InventoryItem
@@ -559,7 +587,8 @@ public static class DatabaseSeeder
                     ExpiresAt = DateTime.UtcNow.AddMonths(3),
                     OpenedAt = null,
                     CreatedAt = DateTime.UtcNow.AddDays(-5),
-                    UpdatedAt = DateTime.UtcNow.AddDays(-5)
+                    UpdatedAt = DateTime.UtcNow.AddDays(-5),
+                    Version = inMemoryVersion
                 },
                 // 5) Fresh (Pantry, 6 місяців): Гречана крупа (100г)
                 new InventoryItem
@@ -573,7 +602,8 @@ public static class DatabaseSeeder
                     ExpiresAt = DateTime.UtcNow.AddMonths(6),
                     OpenedAt = null,
                     CreatedAt = DateTime.UtcNow.AddDays(-5),
-                    UpdatedAt = DateTime.UtcNow.AddDays(-5)
+                    UpdatedAt = DateTime.UtcNow.AddDays(-5),
+                    Version = inMemoryVersion
                 }
             );
             await db.SaveChangesAsync();

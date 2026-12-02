@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 namespace Ediens.Api.Features.Products;
 
 public record ProductBarcodeDetailsResponse(
+    [property: JsonPropertyName("id")] Guid? Id,
     [property: JsonPropertyName("barcode")] string Barcode,
     [property: JsonPropertyName("name")] string Name,
     [property: JsonPropertyName("brand")] string? Brand,
@@ -31,7 +32,8 @@ public record CreateProductRequest(
     [property: JsonPropertyName("proteinPer100g")] decimal ProteinPer100g,
     [property: JsonPropertyName("fatPer100g")] decimal FatPer100g,
     [property: JsonPropertyName("carbsPer100g")] decimal CarbsPer100g,
-    [property: JsonPropertyName("barcode")] string? Barcode = null
+    [property: JsonPropertyName("barcode")] string? Barcode = null,
+    [property: JsonPropertyName("brand")] string? Brand = null
 );
 
 public record ProductDto(
@@ -41,5 +43,6 @@ public record ProductDto(
     [property: JsonPropertyName("proteinPer100g")] decimal ProteinPer100g,
     [property: JsonPropertyName("fatPer100g")] decimal FatPer100g,
     [property: JsonPropertyName("carbsPer100g")] decimal CarbsPer100g,
-    [property: JsonPropertyName("barcode")] string? Barcode
+    [property: JsonPropertyName("barcode")] string? Barcode,
+    [property: JsonPropertyName("brand")] string? Brand = null
 );

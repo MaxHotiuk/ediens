@@ -5,6 +5,7 @@ import {
   ProductCatalogItem,
   Recipe,
   ShoppingListItem,
+  ShoppingMeasurementUnit,
 } from '../types/api';
 
 // ============================================================================
@@ -12,10 +13,11 @@ import {
 // ============================================================================
 
 export interface RecipeIngredientInput {
-  productId?: string;
+  productId?: string | null;
   productName: string;
   quantity: number;
   unit: MeasurementUnit;
+  isOptional?: boolean;
   calories?: number;
   protein?: number;
   fat?: number;
@@ -27,45 +29,43 @@ export interface CreateOrUpdateRecipePayload {
   title: string;
   instructions: string;
   prepTimeMinutes?: number;
+  calories?: number;
+  protein?: number;
+  fat?: number;
+  carbs?: number;
   ingredients: RecipeIngredientInput[];
 }
 
 export interface RecipeWithMeta extends Recipe {
-  householdId?: string | null;
   isCustom?: boolean;
-  expiringIngredientsCount?: number;
-  canCookImmediately?: boolean;
-  matchScore?: number;
 }
 
 export interface PlannedRecipeIngredientStatus {
-  productId?: string;
+  productId: string;
   productName: string;
-  requiredQuantity: number;
-  availableQuantity: number;
-  shortfall: number;
-  unit: MeasurementUnit;
+  quantity: number;
+  unit: MeasurementUnit | string;
   isAvailable: boolean;
+  availableQuantity: number;
+  isOptional?: boolean;
 }
 
 export interface PlannedRecipeItem {
   id: string;
-  householdId?: string;
+  householdId: string;
   recipeId: string;
-  recipeTitle?: string;
-  title?: string;
-  prepTimeMinutes?: number;
+  recipeTitle: string;
+  prepTimeMinutes: number;
+  calories: number;
+  protein: number;
+  fat: number;
+  carbs: number;
   servings: number;
   plannedDate?: string | null;
   notes?: string | null;
-  totalCalories?: number;
-  totalProtein?: number;
-  totalFat?: number;
-  totalCarbs?: number;
-  canCookImmediately?: boolean;
-  missingIngredientsCount?: number;
-  ingredients?: PlannedRecipeIngredientStatus[];
-  recipe?: RecipeWithMeta;
+  ingredients: PlannedRecipeIngredientStatus[];
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface UpdatePlannedRecipePayload {
@@ -75,28 +75,29 @@ export interface UpdatePlannedRecipePayload {
 }
 
 export interface SmartShoppingItem {
+  productId?: string | null;
   productName: string;
-  unit: MeasurementUnit | string;
-  plannedQuantity: number;
-  inFridgeQuantity: number;
+  unit: ShoppingMeasurementUnit | string;
+  plannedRequiredQuantity: number;
+  inStockQuantity: number;
+  missingFromPlannedQuantity: number;
   manualQuantity: number;
   totalToBuyQuantity: number;
-  recipeNames?: string[];
-  recipes?: string[];
-  isPurchased?: boolean;
+  source: string;
+  recipeTitles: string[];
 }
 
 export interface SmartShoppingListResponse {
-  householdId?: string;
+  householdId: string;
+  plannedRecipesCount: number;
   items: SmartShoppingItem[];
-  totalItemsCount?: number;
+  manualItems: ShoppingListItem[];
 }
 
 export interface SyncFromPlannedResponse {
-  addedCount?: number;
-  updatedCount?: number;
-  items?: ShoppingListItem[];
-  message?: string;
+  householdId: string;
+  serverTimestamp: string;
+  items: ShoppingListItem[];
 }
 
 // ============================================================================
@@ -124,10 +125,9 @@ function unwrapList<T>(data: unknown, keys: string[]): T[] {
 
 export async function getRecipes(householdId?: string): Promise<RecipeWithMeta[]> {
   const hid = householdId || getActiveHouseholdId();
-  const res = await axiosInstance.get<RecipeWithMeta[] | { recipes?: RecipeWithMeta[]; items?: RecipeWithMeta[] }>(
-    '/recipes',
-    { params: { householdId: hid } }
-  );
+  const res = await axiosInstance.get<
+    RecipeWithMeta[] | { recipes?: RecipeWithMeta[]; items?: RecipeWithMeta[] }
+  >('/recipes', { params: { householdId: hid } });
   return unwrapList<RecipeWithMeta>(res.data, ['recipes', 'items', 'recommendations']);
 }
 
@@ -277,12 +277,18 @@ export async function getSmartShoppingList(householdId?: string): Promise<SmartS
     `/households/${hid}/shopping-list/smart`
   );
   if (Array.isArray(res.data)) {
-    return { householdId: hid, items: res.data, totalItemsCount: res.data.length };
+    return {
+      householdId: hid,
+      plannedRecipesCount: 0,
+      items: res.data,
+      manualItems: [],
+    };
   }
   return {
     householdId: res.data?.householdId || hid,
+    plannedRecipesCount: res.data?.plannedRecipesCount ?? 0,
     items: Array.isArray(res.data?.items) ? res.data.items : [],
-    totalItemsCount: res.data?.totalItemsCount,
+    manualItems: Array.isArray(res.data?.manualItems) ? res.data.manualItems : [],
   };
 }
 

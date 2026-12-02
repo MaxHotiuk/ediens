@@ -9,7 +9,8 @@ public record RecipeIngredientDto(
     [property: JsonPropertyName("quantity")] decimal Quantity,
     [property: JsonPropertyName("unit")] string Unit,
     [property: JsonPropertyName("isAvailable")] bool IsAvailable,
-    [property: JsonPropertyName("availableQuantity")] decimal AvailableQuantity = 0
+    [property: JsonPropertyName("availableQuantity")] decimal AvailableQuantity = 0,
+    [property: JsonPropertyName("isOptional")] bool IsOptional = false
 );
 
 public record RecipeRecommendationItem(
@@ -25,7 +26,8 @@ public record RecipeRecommendationItem(
     [property: JsonPropertyName("expiringIngredientsCount")] int ExpiringIngredientsCount,
     [property: JsonPropertyName("missingIngredientsCount")] int MissingIngredientsCount,
     [property: JsonPropertyName("canCookImmediately")] bool CanCookImmediately,
-    [property: JsonPropertyName("ingredients")] List<RecipeIngredientDto> Ingredients
+    [property: JsonPropertyName("ingredients")] List<RecipeIngredientDto> Ingredients,
+    [property: JsonPropertyName("macroBudgetFitScore")] decimal MacroBudgetFitScore = 0m
 )
 {
     [JsonPropertyName("id")]
@@ -80,7 +82,8 @@ public record RecipeIngredientRequest(
     [property: JsonPropertyName("productId")] Guid? ProductId,
     [property: JsonPropertyName("productName")] string ProductName,
     [property: JsonPropertyName("quantity")] decimal Quantity,
-    [property: JsonPropertyName("unit")] string Unit
+    [property: JsonPropertyName("unit")] string Unit,
+    [property: JsonPropertyName("isOptional")] bool IsOptional = false
 );
 
 public record CreateOrUpdateRecipeRequest(
@@ -109,7 +112,20 @@ public record RecipeSummaryDto(
     [property: JsonPropertyName("createdAt")] DateTime CreatedAt,
     [property: JsonPropertyName("updatedAt")] DateTime UpdatedAt,
     [property: JsonPropertyName("expiringIngredientsCount")] int ExpiringIngredientsCount = 0
-);
+)
+{
+    [JsonPropertyName("totalCalories")]
+    public decimal TotalCalories => Calories;
+
+    [JsonPropertyName("totalProtein")]
+    public decimal TotalProtein => Protein;
+
+    [JsonPropertyName("totalFat")]
+    public decimal TotalFat => Fat;
+
+    [JsonPropertyName("totalCarbs")]
+    public decimal TotalCarbs => Carbs;
+}
 
 public record CreatePlannedRecipeRequest(
     [property: JsonPropertyName("recipeId")] Guid RecipeId,

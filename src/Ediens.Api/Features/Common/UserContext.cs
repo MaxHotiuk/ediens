@@ -1,26 +1,21 @@
 using System.Security.Claims;
+using Ediens.Api.Common.Errors;
 using Microsoft.AspNetCore.Http;
 
 namespace Ediens.Api.Features.Common;
 
 /// <summary>
-/// Допоміжний клас для отримання контексту автентифікованого користувача.
-/// Підтримує JWT Claims, заголовок X-User-Id та fallback на системного користувача Олега.
+/// Допоміжний клас для отримання ідентифікатора автентифікованого користувача виключно з перевірених JWT claims.
 /// </summary>
 public static class UserContext
 {
-    public static readonly Guid DefaultUserId = Guid.Parse("0192e2b0-0000-7000-8000-000000000001");
-
     public static Guid GetCurrentUserId(HttpContext context)
     {
-        // 1. Перевірка прямого заголовка X-User-Id (для тестових викликів та інтеграцій)
-        if (context.Request.Headers.TryGetValue("X-User-Id", out var customUserId) &&
-            Guid.TryParse(customUserId.FirstOrDefault(), out var headerGuid))
+        if (context.User.Identity?.IsAuthenticated != true)
         {
-            return headerGuid;
+            throw new UnauthorizedException();
         }
 
-        // 2. Перевірка JWT Claims
         var subClaim = context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value
                     ?? context.User.FindFirst("sub")?.Value;
 
@@ -29,6 +24,6 @@ public static class UserContext
             return claimGuid;
         }
 
-        return DefaultUserId;
+        throw new UnauthorizedException("Authenticated user token is missing a valid subject claim.");
     }
 }

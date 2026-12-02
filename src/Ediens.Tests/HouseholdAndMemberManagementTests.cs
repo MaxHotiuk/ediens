@@ -33,9 +33,11 @@ public class HouseholdAndMemberManagementTests : IClassFixture<EdiensTestApplica
     [Fact]
     public async Task JoinHousehold_ValidInviteCode_AddsUserAsMember()
     {
-        // Створюємо нового унікального користувача
-        var newUserId = Guid.NewGuid();
-        var client = _app.CreateUserClient(newUserId);
+        // Реєструємо нового унікального користувача через /api/v1/auth/register
+        var client = await _app.RegisterAndCreateClientAsync(
+            $"member-{Guid.NewGuid():N}@ediens.app",
+            "EdiensTest2026!");
+        var newUserId = EdiensTestApplication.GetUserIdFromClient(client);
 
         var joinRequest = new JoinHouseholdRequest("EDIENS-77");
         var response = await client.PostAsJsonAsync("/api/v1/households/join", joinRequest);
@@ -58,7 +60,9 @@ public class HouseholdAndMemberManagementTests : IClassFixture<EdiensTestApplica
     [Fact]
     public async Task JoinHousehold_InvalidInviteCode_Returns404NotFound_WithProblemDetails()
     {
-        var client = _app.CreateUserClient(Guid.NewGuid());
+        var client = await _app.RegisterAndCreateClientAsync(
+            $"invalid-invite-{Guid.NewGuid():N}@ediens.app",
+            "EdiensTest2026!");
         var joinRequest = new JoinHouseholdRequest("NON-EXISTENT-CODE");
 
         var response = await client.PostAsJsonAsync("/api/v1/households/join", joinRequest);
@@ -75,7 +79,9 @@ public class HouseholdAndMemberManagementTests : IClassFixture<EdiensTestApplica
     [Fact]
     public async Task JoinHousehold_EmptyCode_Returns400BadRequest()
     {
-        var client = _app.CreateUserClient(Guid.NewGuid());
+        var client = await _app.RegisterAndCreateClientAsync(
+            $"empty-invite-{Guid.NewGuid():N}@ediens.app",
+            "EdiensTest2026!");
         var joinRequest = new JoinHouseholdRequest("   ");
 
         var response = await client.PostAsJsonAsync("/api/v1/households/join", joinRequest);

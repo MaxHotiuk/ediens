@@ -1,3 +1,5 @@
+using Ediens.Api.Features.Auth;
+using Ediens.Api.Features.Households;
 using Ediens.Api.Features.Inventory;
 using Ediens.Api.Features.Meals;
 using Ediens.Api.Features.Nutrition;
@@ -15,12 +17,18 @@ public static class EndpointExtensions
 {
     public static WebApplication MapEdiensEndpoints(this WebApplication app)
     {
-        app.MapInventoryEndpoints();
-        app.MapMealEndpoints();
-        app.MapNutritionEndpoints();
-        app.MapRecipeEndpoints();
-        app.MapProductEndpoints();
-        app.MapShoppingListEndpoints();
+        app.MapAuthEndpoints();
+
+        var protectedApi = app.MapGroup("")
+            .RequireAuthorization();
+
+        protectedApi.MapInventoryEndpoints();
+        protectedApi.MapMealEndpoints();
+        protectedApi.MapNutritionEndpoints();
+        protectedApi.MapRecipeEndpoints();
+        protectedApi.MapProductEndpoints();
+        protectedApi.MapShoppingListEndpoints();
+        protectedApi.MapHouseholdEndpoints();
 
         return app;
     }

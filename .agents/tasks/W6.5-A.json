@@ -1,0 +1,22 @@
+{
+  "id": "W6.5-A",
+  "wave": 6.5,
+  "title": "Backend Auth, RateLimiter, DB Idempotency Index & Numeric Bounds Fixes",
+  "status": "IN_PROGRESS",
+  "branch": "feat/ediens-overhaul",
+  "dependencies": [],
+  "owned_files": [
+    "src/Ediens.Api/Program.cs",
+    "src/Ediens.Api/Middleware/RateLimiterExtensions.cs",
+    "src/Ediens.Api/Data/Configurations/EntityConfigurations.cs",
+    "src/Ediens.Api/Data/Migrations/20261202000000_AddPlannedRecipesAndAuth.cs",
+    "src/Ediens.Api/Data/Migrations/EdiensDbContextModelSnapshot.cs",
+    "src/Ediens.Api/Features/ShoppingList/ShoppingListEndpoints.cs",
+    "src/Ediens.Api/Features/Meals/MealEndpoints.cs",
+    "src/Ediens.Tests/AuthSecurityTests.cs"
+  ],
+  "read_only_files": [
+    ".agents/reports/wave6-qa-backend.md",
+    "src/Ediens.Api/Features/Auth/**"
+  ]
+}

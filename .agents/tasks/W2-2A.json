@@ -1,0 +1,28 @@
+{
+  "id": "W2-2A",
+  "wave": 2,
+  "title": "Auth, Security & Database Core",
+  "status": "DONE",
+  "branch": "feat/ediens-overhaul",
+  "dependencies": [],
+  "owned_files": [
+    "src/Ediens.Api/Entities/User.cs",
+    "src/Ediens.Api/Entities/RefreshToken.cs",
+    "src/Ediens.Api/Data/**",
+    "src/Ediens.Api/Features/Auth/**",
+    "src/Ediens.Api/Features/Common/UserContext.cs",
+    "src/Ediens.Api/Features/Common/DatabaseSeeder.cs",
+    "src/Ediens.Api/Features/EndpointExtensions.cs",
+    "src/Ediens.Api/Program.cs",
+    "src/Ediens.Api/appsettings.json",
+    "src/Ediens.Api/appsettings.Development.json",
+    "infra/nginx/nginx.conf"
+  ],
+  "read_only_files": [
+    ".agents/reports/wave1-auth-blueprint.md",
+    ".agents/reports/wave1-backend-audit.md",
+    "src/Ediens.Api/Common/**",
+    "src/Ediens.Api/Features/Common/HouseholdAccessValidator.cs",
+    "src/Ediens.Api/Middleware/**"
+  ]
+}

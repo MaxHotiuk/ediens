@@ -18,23 +18,53 @@ public abstract class EdiensException : Exception
 public class ValidationException : EdiensException
 {
     public ValidationException(string message, Dictionary<string, string[]>? errors = null, List<InvalidParamItem>? invalidParams = null)
-        : base(400, ErrorCodes.ValidationFailed, message, new ValidationExtensions { Errors = errors, InvalidParams = invalidParams })
+        : base(400, ErrorCodes.ValidationFailed, message, new ValidationExtensions { Errors = errors ?? new Dictionary<string, string[]>(), InvalidParams = invalidParams })
     {
     }
 }
 
 public class UnauthorizedException : EdiensException
 {
-    public UnauthorizedException(string message = "Authentication token is missing, expired, or invalid.", DateTime? tokenExpiredAt = null)
-        : base(401, ErrorCodes.UnauthorizedAccess, message, new { tokenExpiredAt = tokenExpiredAt?.ToString("O"), canRefresh = true })
+    public UnauthorizedException(
+        string message = "Authentication token is missing, expired, or invalid.",
+        DateTime? tokenExpiredAt = null,
+        bool canRefresh = true,
+        string errorCode = ErrorCodes.UnauthorizedAccess)
+        : base(401, errorCode, message, new { tokenExpiredAt = tokenExpiredAt?.ToString("O"), canRefresh })
     {
     }
 }
 
 public class HouseholdAccessDeniedException : EdiensException
 {
-    public HouseholdAccessDeniedException(Guid householdId, string detail = "Access to household resources denied.", string requiredRole = "Member")
-        : base(403, ErrorCodes.HouseholdAccessDenied, detail, new { householdId = householdId.ToString(), requiredRole, currentMembershipStatus = "NOT_A_MEMBER" })
+    public HouseholdAccessDeniedException(
+        Guid householdId,
+        string detail = "Access to household resources denied.",
+        string requiredRole = "Member",
+        string currentMembershipStatus = "NOT_A_MEMBER")
+        : base(403, ErrorCodes.HouseholdAccessDenied, detail, new ForbiddenExtensions
+        {
+            HouseholdId = householdId.ToString(),
+            RequiredRole = string.IsNullOrWhiteSpace(requiredRole) ? "Member" : requiredRole,
+            CurrentMembershipStatus = string.IsNullOrWhiteSpace(currentMembershipStatus) ? "NOT_A_MEMBER" : currentMembershipStatus
+        })
+    {
+    }
+}
+
+public class ForbiddenActionException : EdiensException
+{
+    public ForbiddenActionException(
+        string detail = "You do not have permission to perform this action.",
+        Guid? householdId = null,
+        string requiredRole = "Owner",
+        string currentMembershipStatus = "INSUFFICIENT_ROLE")
+        : base(403, ErrorCodes.ForbiddenAction, detail, new ForbiddenExtensions
+        {
+            HouseholdId = householdId?.ToString(),
+            RequiredRole = string.IsNullOrWhiteSpace(requiredRole) ? "Owner" : requiredRole,
+            CurrentMembershipStatus = string.IsNullOrWhiteSpace(currentMembershipStatus) ? "INSUFFICIENT_ROLE" : currentMembershipStatus
+        })
     {
     }
 }
@@ -94,12 +124,12 @@ public class InsufficientInventoryException : EdiensException
 
 public class RateLimitExceededException : EdiensException
 {
-    public RateLimitExceededException(int retryAfterSeconds, string scope = "Default")
+    public RateLimitExceededException(int retryAfterSeconds, string scope = "Default", int limit = 60, int windowSeconds = 60)
         : base(429, ErrorCodes.RateLimitExceeded, $"Rate limit quota exceeded. Please wait {retryAfterSeconds} seconds before sending further requests.", new RateLimitExtensions
         {
             RetryAfterSeconds = retryAfterSeconds,
-            Limit = 60,
-            WindowSeconds = 60,
+            Limit = limit,
+            WindowSeconds = windowSeconds,
             RateLimitScope = scope
         })
     {
