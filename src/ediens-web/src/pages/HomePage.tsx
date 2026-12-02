@@ -93,7 +93,7 @@ export function HomePage({
   const removeTitle = dashboard.removeConfirmItem?.recipeTitle || 'Запланована страва';
 
   return (
-    <div className="space-y-6 sm:space-y-7 animate-fade-in">
+    <div className="space-y-4 sm:space-y-6 animate-fade-in">
       {/* Prepared Dishes ("Готові страви") + Quick "Зʼїсти продукт" */}
       <PreparedDishesList
         dishes={dashboard.preparedDishes}

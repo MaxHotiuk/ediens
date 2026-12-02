@@ -7,7 +7,7 @@ import {
 } from '../../api/client';
 import { Modal } from '../../components/ui/Modal';
 import { Button } from '../../components/ui/Button';
-import { Input, FormField, FormLabel, FormError } from '../../components/ui/Input';
+import { Input, Select, FormField, FormLabel, FormError } from '../../components/ui/Input';
 import { CompactItemRow } from '../../components/viz/CompactItemRow';
 import {
   Copy,
@@ -595,21 +595,24 @@ export function HouseholdModal({
                     trailingValue={
                       ownerMode ? (
                         <div className="flex items-center gap-1.5">
-                          <select
-                            value={member.role}
-                            disabled={updatingRoleUserId === member.userId}
-                            onChange={(e) =>
-                              handleMemberRoleChange(member.userId, e.target.value as HouseholdRole)
-                            }
-                            aria-label={`Роль для ${member.email}`}
-                            className="rounded-full bg-[#181E1B] border border-white/[0.08] hover:border-white/[0.15] focus:border-[#52D6A8]/50 px-2.5 py-1 text-[11px] font-medium text-[#F3F6F4] outline-none cursor-pointer"
-                          >
-                            {HOUSEHOLD_ROLE_OPTIONS.map((opt) => (
-                              <option key={opt.value} value={opt.value} className="bg-[#141916]">
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
+                          <div className="w-32">
+                            <Select
+                              pill
+                              value={member.role}
+                              disabled={updatingRoleUserId === member.userId}
+                              onChange={(e) =>
+                                handleMemberRoleChange(member.userId, e.target.value as HouseholdRole)
+                              }
+                              aria-label={`Роль для ${member.email}`}
+                              className="py-1 pl-3 pr-2.5 text-[11px] font-medium"
+                            >
+                              {HOUSEHOLD_ROLE_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </Select>
+                          </div>
 
                           {!isSelf &&
                             (isConfirmingRemove ? (
