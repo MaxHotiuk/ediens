@@ -1,9 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { ShoppingListItem, StorageLocation } from '../../types/api';
+import { getSmartStorageDefaults, toEndOfDayUtcIso } from '../../lib/storageHeuristics';
 import { Modal } from '../../components/ui/Modal';
 import { Button } from '../../components/ui/Button';
-import { Badge } from '../../components/ui/Badge';
-import { PackageCheck, Snowflake, Refrigerator, Archive } from 'lucide-react';
+import { FilterChip } from '../../components/ui/Badge';
+import { Input } from '../../components/ui/Input';
+import { PackageCheck, Snowflake, Refrigerator, Archive, Calendar } from 'lucide-react';
 
 export interface TransferItemConfig {
   itemId: string;
@@ -13,185 +15,44 @@ export interface TransferItemConfig {
   location: StorageLocation;
   expiresAt: string;
   shelfLifeDays: number;
+  zoneLabel: string;
 }
 
-export function getSmartStorageDefaults(productName: string): {
-  location: StorageLocation;
-  shelfLifeDays: number;
-  expiryDateStr: string;
-  categoryLabel: string;
-} {
-  const name = (productName || '').toLowerCase();
+function formatLocationLabel(location: StorageLocation): string {
+  switch (location) {
+    case 'Freezer':
+      return 'Морозилка';
+    case 'Pantry':
+      return 'Комора';
+    default:
+      return 'Холодильник';
+  }
+}
 
-  let location: StorageLocation = 'Fridge';
-  let shelfLifeDays = 4;
-  let categoryLabel = 'М\'ясо / молочка';
+function formatUnit(unit: string): string {
+  switch (unit.trim().toLowerCase()) {
+    case 'g':
+      return 'г';
+    case 'kg':
+      return 'кг';
+    case 'ml':
+      return 'мл';
+    case 'l':
+      return 'л';
+    case 'pcs':
+      return 'шт';
+    default:
+      return unit;
+  }
+}
 
-  // 1. Frozen -> Freezer +180 days
-  if (
-    name.includes('заморож') ||
-    name.includes('frozen') ||
-    name.includes('freezer') ||
-    name.includes('морозив') ||
-    name.includes('пельмен') ||
-    name.includes('вареник') ||
-    name.includes('лід') ||
-    name.includes('напівфабрикат')
-  ) {
-    location = 'Freezer';
-    shelfLifeDays = 180;
-    categoryLabel = 'Заморозка (+180 дн)';
-  }
-  // 2. Meat, poultry, fish, seafood -> Fridge +4 days
-  else if (
-    name.includes("м'яс") ||
-    name.includes('мяс') ||
-    name.includes('куряч') ||
-    name.includes('курк') ||
-    name.includes('філе') ||
-    name.includes('свинин') ||
-    name.includes('яловичин') ||
-    name.includes('фарш') ||
-    name.includes('стейк') ||
-    name.includes('ковбас') ||
-    name.includes('сосиск') ||
-    name.includes('шинк') ||
-    name.includes('риба') ||
-    name.includes('рибн') ||
-    name.includes('лосось') ||
-    name.includes('тунець') ||
-    name.includes('хек') ||
-    name.includes('креветк') ||
-    name.includes('бекон') ||
-    name.includes('meat') ||
-    name.includes('chicken') ||
-    name.includes('beef') ||
-    name.includes('pork') ||
-    name.includes('fish') ||
-    name.includes('salmon') ||
-    name.includes('tuna') ||
-    name.includes('steak') ||
-    name.includes('bacon')
-  ) {
-    location = 'Fridge';
-    shelfLifeDays = 4;
-    categoryLabel = 'М\'ясо / риба (+4 дн)';
-  }
-  // 3. Dairy, eggs -> Fridge +4 days
-  else if (
-    name.includes('молок') ||
-    name.includes('сир') ||
-    name.includes('творог') ||
-    name.includes('кефір') ||
-    name.includes('йогурт') ||
-    name.includes('сметан') ||
-    name.includes('масло') ||
-    name.includes('вершк') ||
-    name.includes('ряжанк') ||
-    name.includes('яйц') ||
-    name.includes('milk') ||
-    name.includes('cheese') ||
-    name.includes('yogurt') ||
-    name.includes('butter') ||
-    name.includes('cream') ||
-    name.includes('dairy') ||
-    name.includes('egg')
-  ) {
-    location = 'Fridge';
-    shelfLifeDays = 4;
-    categoryLabel = 'Молочні / яйця (+4 дн)';
-  }
-  // 4. Fresh fruits and vegetables -> Fridge +7 days
-  else if (
-    name.includes('яблук') ||
-    name.includes('банан') ||
-    name.includes('огірок') ||
-    name.includes('помідор') ||
-    name.includes('томат') ||
-    name.includes('салат') ||
-    name.includes('зелень') ||
-    name.includes('шпинат') ||
-    name.includes('моркв') ||
-    name.includes('капуст') ||
-    name.includes('апельсин') ||
-    name.includes('лимон') ||
-    name.includes('ягід') ||
-    name.includes('полуниц') ||
-    name.includes('чорниц') ||
-    name.includes('авокадо') ||
-    name.includes('fruit') ||
-    name.includes('vegetable') ||
-    name.includes('tomato') ||
-    name.includes('cucumber') ||
-    name.includes('apple') ||
-    name.includes('banana') ||
-    name.includes('berry') ||
-    name.includes('salad') ||
-    name.includes('greens') ||
-    name.includes('spinach')
-  ) {
-    location = 'Fridge';
-    shelfLifeDays = 7;
-    categoryLabel = 'Овочі / фрукти (+7 дн)';
-  }
-  // 5. Grains, Canned, Pasta, Bread, Oil, Dry goods -> Pantry +90 days
-  else if (
-    name.includes('круп') ||
-    name.includes('рис') ||
-    name.includes('гречк') ||
-    name.includes('вівсян') ||
-    name.includes('борошн') ||
-    name.includes('макарон') ||
-    name.includes('паста') ||
-    name.includes('спагет') ||
-    name.includes('консерв') ||
-    name.includes('тушонк') ||
-    name.includes('горох') ||
-    name.includes('квасол') ||
-    name.includes('кукурудз') ||
-    name.includes('олія') ||
-    name.includes('цукор') ||
-    name.includes('сіль') ||
-    name.includes('перець') ||
-    name.includes('спеці') ||
-    name.includes('хліб') ||
-    name.includes('батон') ||
-    name.includes('печив') ||
-    name.includes('чай') ||
-    name.includes('кава') ||
-    name.includes('соус') ||
-    name.includes('кетчуп') ||
-    name.includes('майонез') ||
-    name.includes('шоколад') ||
-    name.includes('горіх') ||
-    name.includes('цибул') ||
-    name.includes('часник') ||
-    name.includes('картоп') ||
-    name.includes('grain') ||
-    name.includes('rice') ||
-    name.includes('pasta') ||
-    name.includes('canned') ||
-    name.includes('flour') ||
-    name.includes('oil') ||
-    name.includes('sugar') ||
-    name.includes('bread') ||
-    name.includes('coffee') ||
-    name.includes('tea') ||
-    name.includes('oats') ||
-    name.includes('cereal') ||
-    name.includes('nuts') ||
-    name.includes('beans')
-  ) {
-    location = 'Pantry';
-    shelfLifeDays = 90;
-    categoryLabel = 'Бакалія / консерви (+90 дн)';
-  }
-
+function addDaysStr(days: number): string {
   const d = new Date();
-  d.setDate(d.getDate() + shelfLifeDays);
-  const expiryDateStr = d.toISOString().split('T')[0];
-
-  return { location, shelfLifeDays, expiryDateStr, categoryLabel };
+  d.setDate(d.getDate() + days);
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
 }
 
 export interface TransferReviewModalProps {
@@ -231,6 +92,7 @@ export function TransferReviewModal({
           location: smart.location,
           expiresAt: smart.expiryDateStr,
           shelfLifeDays: smart.shelfLifeDays,
+          zoneLabel: `${formatLocationLabel(smart.location)} (+${smart.shelfLifeDays} дн)`,
         };
       });
       setConfigs(initialConfigs);
@@ -241,21 +103,17 @@ export function TransferReviewModal({
     setConfigs((prev) =>
       prev.map((cfg) => {
         if (cfg.itemId !== itemId) return cfg;
-        // If changed to freezer, suggest 180 days; if pantry, 90; if fridge, 4
         let days = cfg.shelfLifeDays;
         if (newLocation === 'Freezer' && cfg.location !== 'Freezer') days = 180;
         else if (newLocation === 'Pantry' && cfg.location !== 'Pantry') days = 90;
         else if (newLocation === 'Fridge' && cfg.location !== 'Fridge') days = 4;
 
-        const d = new Date();
-        d.setDate(d.getDate() + days);
-        const expiresAt = d.toISOString().split('T')[0];
-
         return {
           ...cfg,
           location: newLocation,
           shelfLifeDays: days,
-          expiresAt,
+          expiresAt: addDaysStr(days),
+          zoneLabel: `${formatLocationLabel(newLocation)} (+${days} дн)`,
         };
       })
     );
@@ -272,7 +130,7 @@ export function TransferReviewModal({
     const payload = configs.map((c) => ({
       itemId: c.itemId,
       location: c.location,
-      expiresAt: new Date(c.expiresAt).toISOString(),
+      expiresAt: toEndOfDayUtcIso(c.expiresAt),
       quantity: c.quantity,
       unit: c.unit,
     }));
@@ -285,88 +143,87 @@ export function TransferReviewModal({
       onClose={onClose}
       maxWidth="2xl"
       title={
-        <div className="flex items-center gap-2">
-          <PackageCheck className="h-5 w-5 text-emerald-400" />
-          <span>Перенести куплені товари в інвентар</span>
+        <div className="flex items-center gap-2.5">
+          <span className="h-8 w-8 rounded-full bg-[#52D6A8]/15 border border-[#52D6A8]/30 flex items-center justify-center shrink-0">
+            <PackageCheck className="h-4 w-4 text-[#52D6A8]" />
+          </span>
+          <span>Перенести куплене в запаси</span>
         </div>
       }
-      description="Перевірте або змініть зону зберігання та строк придатності. Системою автоматично підібрано оптимальні параметри."
-      footer={
-        <div className="flex items-center justify-end gap-2.5 w-full">
-          <Button variant="outline" size="sm" onClick={onClose} disabled={isSubmitting}>
-            Скасувати
-          </Button>
-          <Button
-            variant="default"
-            size="sm"
-            loading={isSubmitting}
-            onClick={handleSubmit}
-            className="bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs"
-          >
-            Підтвердити перенесення ({configs.length})
-          </Button>
-        </div>
-      }
+      description="Перевірте зону зберігання та термін придатності перед додаванням на склад."
     >
-      <div className="space-y-3 max-h-[60vh] overflow-y-auto pr-1">
-        {configs.map((cfg) => {
-          const smartInfo = getSmartStorageDefaults(cfg.productName);
-
-          return (
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="space-y-3 max-h-[55vh] overflow-y-auto pr-1">
+          {configs.map((cfg) => (
             <div
               key={cfg.itemId}
-              className="p-3.5 rounded-xl border border-zinc-800/90 bg-zinc-900/60 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs"
+              className="p-4 rounded-[20px] border border-white/[0.06] bg-[#151A17] space-y-3"
             >
-              <div className="space-y-1 min-w-[180px]">
-                <div className="font-medium text-zinc-100 text-sm flex items-center gap-1.5">
-                  <span>{cfg.productName}</span>
-                </div>
-                <div className="flex items-center gap-2 text-zinc-400 font-mono text-[11px]">
-                  <span>
-                    {cfg.quantity} {cfg.unit}
-                  </span>
-                  <span>•</span>
-                  <Badge variant="outline" className="text-[10px] py-0 px-1.5 border-zinc-700 text-zinc-400">
-                    {smartInfo.categoryLabel}
-                  </Badge>
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="font-semibold text-[#F3F6F4] text-sm truncate">
+                    {cfg.productName}
+                  </div>
+                  <div className="text-xs text-[#8D9B93] mt-0.5 tabular-nums-clean">
+                    {cfg.quantity} {formatUnit(cfg.unit)} • {cfg.zoneLabel}
+                  </div>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-                {/* Location Select */}
-                <div className="flex items-center gap-1">
-                  <span className="text-[11px] text-zinc-500 mr-1">Зона:</span>
-                  <div className="relative">
-                    <select
-                      value={cfg.location}
-                      onChange={(e) => handleLocationChange(cfg.itemId, e.target.value as StorageLocation)}
-                      className="rounded-lg bg-zinc-950 border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-200 outline-none focus:border-zinc-500 flex items-center"
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                {/* Clean Zone FilterChips */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'Fridge', label: 'Холодильник', icon: <Refrigerator className="h-3.5 w-3.5" /> },
+                      { id: 'Freezer', label: 'Морозилка', icon: <Snowflake className="h-3.5 w-3.5" /> },
+                      { id: 'Pantry', label: 'Комора', icon: <Archive className="h-3.5 w-3.5" /> },
+                    ] as const
+                  ).map((zone) => (
+                    <FilterChip
+                      key={zone.id}
+                      active={cfg.location === zone.id}
+                      icon={zone.icon}
+                      onClick={() => handleLocationChange(cfg.itemId, zone.id)}
+                      className="h-8 px-3 text-xs"
                     >
-                      <option value="Fridge">Холодильник</option>
-                      <option value="Freezer">Морозилка</option>
-                      <option value="Pantry">Комора</option>
-                    </select>
-                  </div>
-                  {cfg.location === 'Fridge' && <Refrigerator className="h-3.5 w-3.5 text-sky-400 ml-1" />}
-                  {cfg.location === 'Freezer' && <Snowflake className="h-3.5 w-3.5 text-cyan-400 ml-1" />}
-                  {cfg.location === 'Pantry' && <Archive className="h-3.5 w-3.5 text-amber-400 ml-1" />}
+                      {zone.label}
+                    </FilterChip>
+                  ))}
                 </div>
 
-                {/* Expiry Date */}
-                <div className="flex items-center gap-1">
-                  <span className="text-[11px] text-zinc-500 mr-1">Придатний до:</span>
-                  <input
+                {/* Expiry Date Input */}
+                <div className="w-full sm:w-44 shrink-0">
+                  <Input
+                    pill
                     type="date"
                     value={cfg.expiresAt}
                     onChange={(e) => handleExpiryChange(cfg.itemId, e.target.value)}
-                    className="rounded-lg bg-zinc-950 border border-zinc-800 px-2 py-1 text-xs text-zinc-200 font-mono outline-none focus:border-zinc-500"
+                    prefixIcon={<Calendar className="h-3.5 w-3.5 text-[#7E8B84]" />}
+                    aria-label={`Термін придатності для ${cfg.productName}`}
+                    className="h-9 py-1.5 text-xs font-mono [color-scheme:dark]"
                   />
                 </div>
               </div>
             </div>
-          );
-        })}
-      </div>
+          ))}
+        </div>
+
+        {/* Single Full-Width Lime-Mint Primary CTA */}
+        <div className="pt-2">
+          <Button
+            variant="primary"
+            size="pill-lg"
+            type="submit"
+            loading={isSubmitting}
+            icon={<PackageCheck className="h-4 w-4" />}
+            disabled={configs.length === 0 || isSubmitting}
+            className="w-full"
+          >
+            Підтвердити перенесення ({configs.length})
+          </Button>
+        </div>
+      </form>
     </Modal>
   );
 }

@@ -1,0 +1,24 @@
+{
+  "id": "W2-2D",
+  "wave": 2,
+  "title": "Backend Middleware, Error Consistency, OpenAPI & Integration Test Suite",
+  "status": "DONE",
+  "branch": "feat/ediens-overhaul",
+  "dependencies": [],
+  "owned_files": [
+    "src/Ediens.Api/Common/Errors/EdiensResults.cs",
+    "src/Ediens.Api/Common/Errors/EdiensExceptions.cs",
+    "src/Ediens.Api/Common/Errors/ProblemDetailsModels.cs",
+    "src/Ediens.Api/Middleware/**",
+    "src/Ediens.Tests/**",
+    "docs/Ediens_OpenAPI.yaml",
+    "scripts/smoke-test.sh"
+  ],
+  "read_only_files": [
+    ".agents/reports/wave1-backend-audit.md",
+    ".agents/reports/wave1-auth-blueprint.md",
+    ".agents/reports/wave1-fe-be-sync.md",
+    "src/Ediens.Api/Features/**",
+    "src/Ediens.Api/Program.cs"
+  ]
+}

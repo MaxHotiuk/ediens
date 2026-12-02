@@ -1,0 +1,24 @@
+{
+  "id": "W2-2C",
+  "wave": 2,
+  "title": "Recipes, Meals, Nutrition & Households Logic Fixes",
+  "status": "DONE",
+  "branch": "feat/ediens-overhaul",
+  "dependencies": [],
+  "owned_files": [
+    "src/Ediens.Api/Features/Recipes/**",
+    "src/Ediens.Api/Features/Meals/**",
+    "src/Ediens.Api/Features/Nutrition/**",
+    "src/Ediens.Api/Features/Households/**"
+  ],
+  "read_only_files": [
+    ".agents/reports/wave1-backend-audit.md",
+    ".agents/reports/wave1-auth-blueprint.md",
+    ".agents/reports/wave1-fe-be-sync.md",
+    "src/Ediens.Api/Common/**",
+    "src/Ediens.Api/Features/Common/**",
+    "src/Ediens.Api/Features/ShoppingList/ShoppingListEndpoints.cs",
+    "src/Ediens.Api/Entities/**",
+    "src/Ediens.Api/Data/**"
+  ]
+}

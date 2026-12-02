@@ -8,54 +8,77 @@ export default {
   theme: {
     extend: {
       colors: {
-        background: '#09090b', // zinc-950
-        surface: {
-          DEFAULT: '#18181b', // zinc-900
-          subtle: '#27272a', // zinc-800
-          hover: '#3f3f46', // zinc-700
+        // Dark Botanical Obsidian tokens
+        obsidian: {
+          canvas: '#0A0D0B',
+          deep: '#0D110F',
+          card: '#141916',
+          elevated: '#181E1B',
+          row: '#151A17',
+          track: '#262D29',
         },
-        border: {
-          DEFAULT: '#27272a', // zinc-800
-          subtle: '#3f3f46', // zinc-700
-          bright: '#52525b', // zinc-600
+        botanical: {
+          lime: '#C8F560',
+          mint: '#52D6A8',
+          sage: '#7E8B84',
+          glow: '#2C4A38',
+          mist: '#F3F6F4',
         },
         macro: {
-          calories: {
-            DEFAULT: '#f59e0b', // amber-500
-            subtle: '#78350f',
-            bg: '#451a03',
-          },
-          protein: {
-            DEFAULT: '#38bdf8', // sky-400
-            subtle: '#0369a1',
-            bg: '#082f49',
-          },
-          fat: {
-            DEFAULT: '#fb7185', // rose-400
-            subtle: '#be123c',
-            bg: '#4c0519',
-          },
-          carbs: {
-            DEFAULT: '#34d399', // emerald-400
-            subtle: '#047857',
-            bg: '#022c22',
-          },
+          calories: '#B8F068',
+          protein: '#E85D5D',
+          carbs: '#9B8AFB',
+          fat: '#9FE870',
         },
         fefo: {
-          fresh: '#10b981',
-          warning: '#f59e0b',
-          critical: '#f43f5e',
-          expired: '#71717a',
+          fresh: '#52D6A8',
+          warning: '#EAB34B',
+          critical: '#E85D5D',
+          expired: '#5A655F',
+        },
+        // Legacy aliases preserved for smooth transition across waves
+        background: '#0A0D0B',
+        surface: {
+          DEFAULT: '#141916',
+          subtle: '#181E1B',
+          hover: '#262D29',
+        },
+        border: {
+          DEFAULT: 'rgba(255, 255, 255, 0.06)',
+          subtle: 'rgba(255, 255, 255, 0.10)',
+          bright: 'rgba(255, 255, 255, 0.16)',
         },
       },
       fontFamily: {
-        sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'Roboto', 'sans-serif'],
-        mono: ['JetBrains Mono', 'Geist Mono', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'monospace'],
+        sans: [
+          '"Plus Jakarta Sans"',
+          'Inter',
+          '-apple-system',
+          'BlinkMacSystemFont',
+          '"Segoe UI"',
+          'Roboto',
+          'sans-serif',
+        ],
+        mono: [
+          '"JetBrains Mono"',
+          'ui-monospace',
+          'SFMono-Regular',
+          'Menlo',
+          'monospace',
+        ],
+      },
+      borderRadius: {
+        card: '24px',
+        media: '16px',
       },
       keyframes: {
         fadeIn: {
           from: { opacity: '0', transform: 'scale(0.98)' },
           to: { opacity: '1', transform: 'scale(1)' },
+        },
+        slideUp: {
+          from: { opacity: '0', transform: 'translateY(14px)' },
+          to: { opacity: '1', transform: 'translateY(0)' },
         },
         slideDown: {
           from: { opacity: '0', transform: 'translateY(-10px)' },
@@ -67,7 +90,8 @@ export default {
         },
       },
       animation: {
-        'fade-in': 'fadeIn 0.15s ease-out forwards',
+        'fade-in': 'fadeIn 0.18s cubic-bezier(0.16, 1, 0.3, 1) forwards',
+        'slide-up': 'slideUp 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards',
         'slide-down': 'slideDown 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards',
         'pulse-subtle': 'pulseSubtle 2s ease-in-out infinite',
       },

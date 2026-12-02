@@ -1,0 +1,23 @@
+{
+  "id": "W6.5-B",
+  "wave": 6.5,
+  "title": "Backend Recipe Availability (INT-01/02), Smoke Script & Docs Sync",
+  "status": "IN_PROGRESS",
+  "branch": "feat/ediens-overhaul",
+  "dependencies": [],
+  "owned_files": [
+    "src/Ediens.Api/Features/Recipes/RecipeEndpoints.cs",
+    "scripts/smoke-test.sh",
+    "docs/Ediens_OpenAPI.yaml",
+    "docs/LOCAL_DEVELOPMENT.md",
+    ".github/workflows/ci-cd.yml",
+    ".agents/KNOWLEDGE.md",
+    ".agents/AUDIT_REPORT.md"
+  ],
+  "read_only_files": [
+    ".agents/reports/wave6-qa-backend.md",
+    ".agents/reports/wave6-qa-integration.md",
+    ".agents/reports/wave6-qa-hygiene.md",
+    "src/Ediens.Api/Features/**"
+  ]
+}

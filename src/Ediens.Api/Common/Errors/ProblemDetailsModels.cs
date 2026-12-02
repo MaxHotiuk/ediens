@@ -128,3 +128,16 @@ public class InvalidParamItem
     [JsonPropertyName("value")]
     public object? Value { get; set; }
 }
+
+public class ForbiddenExtensions
+{
+    [JsonPropertyName("householdId")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? HouseholdId { get; set; }
+
+    [JsonPropertyName("requiredRole")]
+    public string RequiredRole { get; set; } = "Member";
+
+    [JsonPropertyName("currentMembershipStatus")]
+    public string CurrentMembershipStatus { get; set; } = "NOT_A_MEMBER";
+}

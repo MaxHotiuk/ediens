@@ -1,0 +1,23 @@
+{
+  "id": "W3-3D",
+  "wave": 3,
+  "title": "Slop Purge & Logic Fix: Recipes & Household",
+  "status": "DONE",
+  "branch": "feat/ediens-overhaul",
+  "dependencies": ["W2-2C"],
+  "owned_files": [
+    "src/ediens-web/src/pages/RecipesPage.tsx",
+    "src/ediens-web/src/pages/RecipeDetailPage.tsx",
+    "src/ediens-web/src/features/recipes/**",
+    "src/ediens-web/src/features/household/**"
+  ],
+  "read_only_files": [
+    ".agents/reports/wave1-fe-be-sync.md",
+    ".agents/reports/wave1-ui-slop-audit.md",
+    ".agents/reports/wave1-auth-blueprint.md",
+    "src/ediens-web/src/types/**",
+    "src/ediens-web/src/api/**",
+    "src/ediens-web/src/lib/**",
+    "src/ediens-web/src/components/ui/**"
+  ]
+}

@@ -1,3 +1,4 @@
+using System.Globalization;
 using Ediens.Api.Common.Errors;
 using Ediens.Api.Data;
 using Ediens.Api.Entities;
@@ -11,6 +12,12 @@ namespace Ediens.Api.Features.Nutrition;
 
 public static class NutritionEndpoints
 {
+    private const decimal DefaultTargetCalories = 2200m;
+    private const decimal DefaultTargetProtein = 160m;
+    private const decimal DefaultTargetFat = 65m;
+    private const decimal DefaultTargetCarbs = 240m;
+    private const decimal MaxAtwaterDeviationRatio = 0.15m;
+
     public static IEndpointRouteBuilder MapNutritionEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var group = endpoints.MapGroup("/api/v1/nutrition/targets")
@@ -25,31 +32,51 @@ public static class NutritionEndpoints
         {
             var userId = UserContext.GetCurrentUserId(context);
 
-            // Валідація діапазонів КБЖВ
+            // Валідація діапазонів КБЖВ та формули Етватера (FR-04)
             var errors = new Dictionary<string, string[]>();
             if (request.TargetCalories < 500 || request.TargetCalories > 10000)
-                errors["targetCalories"] = new[] { "TargetCalories must be between 500 and 10000 kcal." };
+                errors["targetCalories"] = ["TargetCalories must be between 500 and 10000 kcal."];
             if (request.TargetProtein < 20 || request.TargetProtein > 500)
-                errors["targetProtein"] = new[] { "TargetProtein must be between 20 and 500 g." };
+                errors["targetProtein"] = ["TargetProtein must be between 20 and 500 g."];
             if (request.TargetFat < 10 || request.TargetFat > 300)
-                errors["targetFat"] = new[] { "TargetFat must be between 10 and 300 g." };
+                errors["targetFat"] = ["TargetFat must be between 10 and 300 g."];
             if (request.TargetCarbs < 20 || request.TargetCarbs > 1000)
-                errors["targetCarbs"] = new[] { "TargetCarbs must be between 20 and 1000 g." };
+                errors["targetCarbs"] = ["TargetCarbs must be between 20 and 1000 g."];
 
-            if (errors.Count > 0)
+            if (errors.Count == 0)
             {
-                return EdiensResults.ValidationProblem(context.Request.Path, errors: errors);
+                var atwaterCalories = (4m * request.TargetProtein) + (9m * request.TargetFat) + (4m * request.TargetCarbs);
+                var deviationRatio = Math.Abs(request.TargetCalories - atwaterCalories) / request.TargetCalories;
+                if (deviationRatio > MaxAtwaterDeviationRatio)
+                {
+                    errors["targetCalories"] =
+                    [
+                        $"TargetCalories ({request.TargetCalories} kcal) deviates by more than 15% from Atwater macro energy ({Math.Round(atwaterCalories, 0)} kcal)."
+                    ];
+                }
             }
 
             DateOnly effectiveDate;
-            if (!string.IsNullOrWhiteSpace(request.EffectiveFrom) &&
-                DateOnly.TryParse(request.EffectiveFrom, out var parsedDate))
+            if (!string.IsNullOrWhiteSpace(request.EffectiveFrom))
             {
-                effectiveDate = parsedDate;
+                if (!DateOnly.TryParse(request.EffectiveFrom, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
+                {
+                    errors["effectiveFrom"] = [$"Invalid effectiveFrom date '{request.EffectiveFrom}'. Expected format: YYYY-MM-DD."];
+                    effectiveDate = DateOnly.FromDateTime(DateTime.UtcNow);
+                }
+                else
+                {
+                    effectiveDate = parsedDate;
+                }
             }
             else
             {
                 effectiveDate = DateOnly.FromDateTime(DateTime.UtcNow);
+            }
+
+            if (errors.Count > 0)
+            {
+                return EdiensResults.ValidationProblem(context.Request.Path, errors: errors);
             }
 
             var target = await db.NutritionTargets
@@ -103,31 +130,30 @@ public static class NutritionEndpoints
             CancellationToken ct) =>
         {
             var userId = UserContext.GetCurrentUserId(context);
+            var today = DateOnly.FromDateTime(DateTime.UtcNow);
 
             var target = await db.NutritionTargets
-                .Where(t => t.UserId == userId)
+                .Where(t => t.UserId == userId && t.EffectiveFrom <= today)
                 .OrderByDescending(t => t.EffectiveFrom)
+                .ThenByDescending(t => t.CreatedAt)
                 .FirstOrDefaultAsync(ct);
 
             if (target == null)
             {
-                // Повертаємо базовий профіль за замовчуванням
-                target = new NutritionTarget
-                {
-                    Id = Guid.NewGuid(),
-                    UserId = userId,
-                    TargetCalories = 2200m,
-                    TargetProtein = 160m,
-                    TargetFat = 65m,
-                    TargetCarbs = 240m,
-                    EffectiveFrom = DateOnly.FromDateTime(DateTime.UtcNow),
-                    CreatedAt = DateTime.UtcNow
-                };
-                db.NutritionTargets.Add(target);
-                await db.SaveChangesAsync(ct);
+                // Повертаємо незбережений профіль за замовчуванням без побічного запису в БД
+                return Results.Ok(new NutritionTargetsResponse(
+                    Id: Guid.Empty,
+                    UserId: userId,
+                    TargetCalories: DefaultTargetCalories,
+                    TargetProtein: DefaultTargetProtein,
+                    TargetFat: DefaultTargetFat,
+                    TargetCarbs: DefaultTargetCarbs,
+                    EffectiveFrom: today.ToString("yyyy-MM-dd"),
+                    UpdatedAt: DateTime.UtcNow
+                ));
             }
 
-            var response = new NutritionTargetsResponse(
+            return Results.Ok(new NutritionTargetsResponse(
                 Id: target.Id,
                 UserId: target.UserId,
                 TargetCalories: target.TargetCalories,
@@ -136,9 +162,7 @@ public static class NutritionEndpoints
                 TargetCarbs: target.TargetCarbs,
                 EffectiveFrom: target.EffectiveFrom.ToString("yyyy-MM-dd"),
                 UpdatedAt: target.CreatedAt
-            );
-
-            return Results.Ok(response);
+            ));
         })
         .WithName("GetNutritionTargets")
         .WithSummary("Отримати поточний цільовий профіль КБЖВ користувача");
@@ -151,11 +175,26 @@ public static class NutritionEndpoints
             EdiensDbContext db,
             CancellationToken ct) =>
         {
-            var effectiveUserId = userId ?? UserContext.GetCurrentUserId(context);
+            var currentUserId = UserContext.GetCurrentUserId(context);
+            if (userId.HasValue && userId.Value != currentUserId)
+            {
+                return EdiensResults.Forbidden(
+                    context.Request.Path,
+                    "Access to another user's nutrition progress is forbidden.");
+            }
 
             DateOnly targetDate;
-            if (!string.IsNullOrWhiteSpace(date) && DateOnly.TryParse(date, out var parsedDate))
+            if (!string.IsNullOrWhiteSpace(date))
             {
+                if (!DateOnly.TryParse(date, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
+                {
+                    return EdiensResults.ValidationProblem(
+                        context.Request.Path,
+                        errors: new Dictionary<string, string[]>
+                        {
+                            ["date"] = [$"Invalid date '{date}'. Expected format: YYYY-MM-DD."]
+                        });
+                }
                 targetDate = parsedDate;
             }
             else
@@ -164,20 +203,21 @@ public static class NutritionEndpoints
             }
 
             var target = await db.NutritionTargets
-                .Where(t => t.UserId == effectiveUserId && t.EffectiveFrom <= targetDate)
+                .Where(t => t.UserId == currentUserId && t.EffectiveFrom <= targetDate)
                 .OrderByDescending(t => t.EffectiveFrom)
+                .ThenByDescending(t => t.CreatedAt)
                 .FirstOrDefaultAsync(ct);
 
-            var targetCalories = target?.TargetCalories ?? 2200m;
-            var targetProtein = target?.TargetProtein ?? 160m;
-            var targetFat = target?.TargetFat ?? 65m;
-            var targetCarbs = target?.TargetCarbs ?? 240m;
+            var targetCalories = target?.TargetCalories ?? DefaultTargetCalories;
+            var targetProtein = target?.TargetProtein ?? DefaultTargetProtein;
+            var targetFat = target?.TargetFat ?? DefaultTargetFat;
+            var targetCarbs = target?.TargetCarbs ?? DefaultTargetCarbs;
 
             var dayStart = targetDate.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
             var dayEnd = dayStart.AddDays(1);
 
             var meals = await db.MealLogs
-                .Where(m => m.UserId == effectiveUserId && m.LoggedAt >= dayStart && m.LoggedAt < dayEnd)
+                .Where(m => m.UserId == currentUserId && m.LoggedAt >= dayStart && m.LoggedAt < dayEnd)
                 .ToListAsync(ct);
 
             decimal currentCalories = meals.Sum(m => m.Calories);
@@ -185,10 +225,11 @@ public static class NutritionEndpoints
             decimal currentFat = meals.Sum(m => m.Fat);
             decimal currentCarbs = meals.Sum(m => m.Carbs);
 
-            decimal remainingCalories = Math.Max(0m, Math.Round(targetCalories - currentCalories, 1));
-            decimal remainingProtein = Math.Max(0m, Math.Round(targetProtein - currentProtein, 1));
-            decimal remainingFat = Math.Max(0m, Math.Round(targetFat - currentFat, 1));
-            decimal remainingCarbs = Math.Max(0m, Math.Round(targetCarbs - currentCarbs, 1));
+            // Дозволяємо від'ємний залишок для відображення перевищення ліміту (FR-06)
+            decimal remainingCalories = Math.Round(targetCalories - currentCalories, 1);
+            decimal remainingProtein = Math.Round(targetProtein - currentProtein, 1);
+            decimal remainingFat = Math.Round(targetFat - currentFat, 1);
+            decimal remainingCarbs = Math.Round(targetCarbs - currentCarbs, 1);
 
             decimal calPct = targetCalories > 0 ? Math.Round((currentCalories / targetCalories) * 100m, 1) : 0m;
             decimal protPct = targetProtein > 0 ? Math.Round((currentProtein / targetProtein) * 100m, 1) : 0m;

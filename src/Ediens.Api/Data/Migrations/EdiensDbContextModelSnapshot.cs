@@ -80,7 +80,10 @@ namespace Ediens.Api.Data.Migrations
                     b.HasIndex("UserId")
                         .HasDatabaseName("idx_household_members_user");
 
-                    b.ToTable("household_members", (string)null);
+                    b.ToTable("household_members", null, t =>
+                        {
+                            t.HasCheckConstraint("chk_household_members_role", "\"Role\" IN ('Owner', 'Member', 'Guest')");
+                        });
                 });
 
             modelBuilder.Entity("Ediens.Api.Entities.IdempotencyRecord", b =>
@@ -179,7 +182,14 @@ namespace Ediens.Api.Data.Migrations
                         .HasDatabaseName("idx_inventory_fefo")
                         .HasFilter("\"Quantity\" > 0");
 
-                    b.ToTable("inventory_items", (string)null);
+                    b.ToTable("inventory_items", null, t =>
+                        {
+                            t.HasCheckConstraint("chk_inventory_items_location", "\"Location\" IN ('Fridge', 'Freezer', 'Pantry')");
+
+                            t.HasCheckConstraint("chk_inventory_items_quantity", "\"Quantity\" >= 0");
+
+                            t.HasCheckConstraint("chk_inventory_items_unit", "\"Unit\" IN ('g', 'ml', 'pcs')");
+                        });
                 });
 
             modelBuilder.Entity("Ediens.Api.Entities.MealLog", b =>
@@ -227,7 +237,7 @@ namespace Ediens.Api.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("IdempotencyKey")
+                    b.HasIndex("UserId", "IdempotencyKey")
                         .IsUnique()
                         .HasDatabaseName("uq_meal_logs_idempotency")
                         .HasFilter("\"IdempotencyKey\" IS NOT NULL");
@@ -369,6 +379,50 @@ namespace Ediens.Api.Data.Migrations
                         .HasFilter("\"Status\" = 'PENDING'");
 
                     b.ToTable("outbox_messages", (string)null);
+                });
+
+            modelBuilder.Entity("Ediens.Api.Entities.PlannedRecipe", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.Property<Guid>("HouseholdId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<DateTime?>("PlannedDate")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("RecipeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Servings")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1);
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RecipeId");
+
+                    b.HasIndex("HouseholdId", "RecipeId")
+                        .HasDatabaseName("idx_planned_recipes_household_recipe");
+
+                    b.ToTable("planned_recipes", (string)null);
                 });
 
             modelBuilder.Entity("Ediens.Api.Entities.Product", b =>
@@ -518,6 +572,65 @@ namespace Ediens.Api.Data.Migrations
                     b.ToTable("recipe_ingredients", (string)null);
                 });
 
+            modelBuilder.Entity("Ediens.Api.Entities.RefreshToken", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.Property<string>("CreatedByIp")
+                        .HasMaxLength(45)
+                        .HasColumnType("character varying(45)");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("FamilyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ReplacedByTokenHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTime?>("RevokedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("RevokedReason")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("TokenHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("UserAgent")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ExpiresAt")
+                        .HasDatabaseName("idx_refresh_tokens_expires");
+
+                    b.HasIndex("TokenHash")
+                        .IsUnique()
+                        .HasDatabaseName("uq_refresh_tokens_token_hash");
+
+                    b.HasIndex("UserId", "FamilyId")
+                        .HasDatabaseName("idx_refresh_tokens_user_family");
+
+                    b.ToTable("refresh_tokens", (string)null);
+                });
+
             modelBuilder.Entity("Ediens.Api.Entities.ShoppingListItem", b =>
                 {
                     b.Property<Guid>("Id")
@@ -537,6 +650,12 @@ namespace Ediens.Api.Data.Migrations
 
                     b.Property<bool>("IsPurchased")
                         .HasColumnType("boolean");
+
+                    b.Property<decimal>("PlannedQuantity")
+                        .ValueGeneratedOnAdd()
+                        .HasPrecision(10, 2)
+                        .HasColumnType("numeric(10,2)")
+                        .HasDefaultValue(0m);
 
                     b.Property<Guid?>("ProductId")
                         .HasColumnType("uuid");
@@ -588,14 +707,34 @@ namespace Ediens.Api.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasDefaultValueSql("CURRENT_TIMESTAMP");
 
+                    b.Property<string>("DisplayName")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
                     b.Property<string>("Email")
                         .IsRequired()
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)");
 
+                    b.Property<int>("FailedLoginAttempts")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0);
+
+                    b.Property<DateTime?>("LastLoginAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("LockoutEndUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("PasswordHash")
                         .IsRequired()
                         .HasColumnType("text");
+
+                    b.Property<string>("SecurityStamp")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
 
                     b.Property<DateTime>("UpdatedAt")
                         .ValueGeneratedOnAdd()
@@ -701,6 +840,25 @@ namespace Ediens.Api.Data.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("Ediens.Api.Entities.PlannedRecipe", b =>
+                {
+                    b.HasOne("Ediens.Api.Entities.Household", "Household")
+                        .WithMany()
+                        .HasForeignKey("HouseholdId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Ediens.Api.Entities.Recipe", "Recipe")
+                        .WithMany()
+                        .HasForeignKey("RecipeId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Household");
+
+                    b.Navigation("Recipe");
+                });
+
             modelBuilder.Entity("Ediens.Api.Entities.Recipe", b =>
                 {
                     b.HasOne("Ediens.Api.Entities.Household", "Household")
@@ -728,6 +886,17 @@ namespace Ediens.Api.Data.Migrations
                     b.Navigation("Product");
 
                     b.Navigation("Recipe");
+                });
+
+            modelBuilder.Entity("Ediens.Api.Entities.RefreshToken", b =>
+                {
+                    b.HasOne("Ediens.Api.Entities.User", "User")
+                        .WithMany("RefreshTokens")
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
                 });
 
             modelBuilder.Entity("Ediens.Api.Entities.ShoppingListItem", b =>
@@ -796,6 +965,8 @@ namespace Ediens.Api.Data.Migrations
                     b.Navigation("MealLogs");
 
                     b.Navigation("NutritionTargets");
+
+                    b.Navigation("RefreshTokens");
 
                     b.Navigation("ShoppingListItems");
                 });

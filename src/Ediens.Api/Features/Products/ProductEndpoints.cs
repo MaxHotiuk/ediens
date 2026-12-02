@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Net;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Ediens.Api.Common.Errors;
 using Ediens.Api.Data;
@@ -7,11 +10,24 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Distributed;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Ediens.Api.Features.Products;
 
 public static partial class ProductEndpoints
 {
+    private const int MaxProductNameLength = 255;
+    private const int MaxBrandLength = 150;
+    private const decimal MaxCaloriesPer100g = 1000m;
+    private const decimal MaxMacroGramsPer100g = 100m;
+
+    private static readonly HttpClient SharedOpenFoodFactsClient = new()
+    {
+        Timeout = TimeSpan.FromSeconds(5)
+    };
+
     [GeneratedRegex(@"^\d{8,13}$")]
     private static partial Regex BarcodeRegex();
 
@@ -83,11 +99,13 @@ public static partial class ProductEndpoints
 
             // 1. Пошук у локальній базі даних
             var product = await db.Products
+                .AsNoTracking()
                 .FirstOrDefaultAsync(p => p.Barcode == cleanCode, ct);
 
             if (product != null)
             {
                 return Results.Ok(new ProductBarcodeDetailsResponse(
+                    Id: product.Id,
                     Barcode: product.Barcode ?? cleanCode,
                     Name: product.Name,
                     Brand: product.Brand,
@@ -100,29 +118,100 @@ public static partial class ProductEndpoints
                 ));
             }
 
-            // 2. Імітація інтеграції з каталогом Open Food Facts для невідомих зовнішніх штрих-кодів
-            if (cleanCode.StartsWith("482")) // Префікс України
+            // 2. Перевірка розподіленого кешу (Redis / Memory)
+            var cache = context.RequestServices.GetService<IDistributedCache>();
+            var cacheKey = $"product:barcode:{cleanCode}";
+            if (cache != null)
             {
-                var externalResponse = new ProductBarcodeDetailsResponse(
-                    Barcode: cleanCode,
-                    Name: $"Продукт {cleanCode}",
-                    Brand: "Український виробник",
-                    CaloriesPer100g: 125.0m,
-                    ProteinPer100g: 7.5m,
-                    FatPer100g: 4.2m,
-                    CarbsPer100g: 14.8m,
-                    DataSource: "OpenFoodFacts",
-                    IsCached: false
-                );
-
-                return Results.Ok(externalResponse);
+                var cachedJson = await cache.GetStringAsync(cacheKey, ct);
+                if (!string.IsNullOrEmpty(cachedJson))
+                {
+                    var cachedProduct = JsonSerializer.Deserialize<ProductBarcodeDetailsResponse>(cachedJson);
+                    if (cachedProduct != null)
+                    {
+                        return Results.Ok(cachedProduct with { IsCached = true });
+                    }
+                }
             }
 
-            return EdiensResults.NotFound(
+            // 3. Зовнішній пошук через Open Food Facts (або локальний 482* stub, якщо налаштовано)
+            var config = context.RequestServices.GetService<IConfiguration>();
+            var offEnabled = config?.GetValue<bool?>("OpenFoodFacts:Enabled") ?? true;
+            var fallbackTo482Stub = config?.GetValue<bool?>("OpenFoodFacts:FallbackTo482Stub") ?? false;
+
+            if (!offEnabled)
+            {
+                if (cleanCode.StartsWith("482", StringComparison.Ordinal))
+                {
+                    return Results.Ok(CreateUkrainianStubResponse(cleanCode));
+                }
+
+                return EdiensResults.NotFound(
+                    context.Request.Path,
+                    $"Product with barcode '{cleanCode}' was not found in catalog.",
+                    resourceType: "Product",
+                    resourceId: cleanCode);
+            }
+
+            var baseUrl = config?["OpenFoodFacts:BaseUrl"] ?? "https://world.openfoodfacts.org";
+            var timeoutSeconds = Math.Clamp(config?.GetValue<int?>("OpenFoodFacts:TimeoutSeconds") ?? 4, 1, 15);
+            var httpClientFactory = context.RequestServices.GetService<IHttpClientFactory>();
+
+            var lookupResult = await LookupOpenFoodFactsAsync(
+                cleanCode,
+                baseUrl,
+                TimeSpan.FromSeconds(timeoutSeconds),
+                httpClientFactory,
+                ct);
+
+            if (lookupResult.Status == OpenFoodFactsLookupStatus.Found && lookupResult.Product != null)
+            {
+                if (cache != null)
+                {
+                    await cache.SetStringAsync(
+                        cacheKey,
+                        JsonSerializer.Serialize(lookupResult.Product),
+                        new DistributedCacheEntryOptions
+                        {
+                            AbsoluteExpirationRelativeToNow = TimeSpan.FromHours(24)
+                        },
+                        ct);
+                }
+
+                return Results.Ok(lookupResult.Product);
+            }
+
+            if (lookupResult.Status == OpenFoodFactsLookupStatus.NotFound)
+            {
+                if (fallbackTo482Stub && cleanCode.StartsWith("482", StringComparison.Ordinal))
+                {
+                    return Results.Ok(CreateUkrainianStubResponse(cleanCode));
+                }
+
+                return EdiensResults.NotFound(
+                    context.Request.Path,
+                    $"Product with barcode '{cleanCode}' was not found in catalog.",
+                    resourceType: "Product",
+                    resourceId: cleanCode);
+            }
+
+            if (fallbackTo482Stub && cleanCode.StartsWith("482", StringComparison.Ordinal))
+            {
+                return Results.Ok(CreateUkrainianStubResponse(cleanCode));
+            }
+
+            return EdiensResults.ProblemDetails(
+                StatusCodes.Status503ServiceUnavailable,
+                "External barcode catalog unavailable.",
+                "Open Food Facts barcode lookup is temporarily unavailable. Please try again later or add the product manually.",
+                ErrorCodes.ExternalServiceUnavailable,
                 context.Request.Path,
-                $"Product with barcode '{cleanCode}' was not found in catalog.",
-                resourceType: "Product",
-                resourceId: cleanCode);
+                new
+                {
+                    service = "OpenFoodFacts",
+                    barcode = cleanCode,
+                    retryAfterSeconds = 10
+                });
         })
         .RequireRateLimiting(RateLimiterExtensions.BarcodePolicyName)
         .WithName("GetProductByBarcode")
@@ -134,66 +223,46 @@ public static partial class ProductEndpoints
             EdiensDbContext db,
             CancellationToken ct) =>
         {
-            var errors = new Dictionary<string, string[]>();
-            if (string.IsNullOrWhiteSpace(request.Name))
-            {
-                errors["name"] = new[] { "Product name is required and cannot be empty." };
-            }
-            if (request.CaloriesPer100g < 0)
-            {
-                errors["caloriesPer100g"] = new[] { "CaloriesPer100g cannot be negative." };
-            }
-            if (request.ProteinPer100g < 0)
-            {
-                errors["proteinPer100g"] = new[] { "ProteinPer100g cannot be negative." };
-            }
-            if (request.FatPer100g < 0)
-            {
-                errors["fatPer100g"] = new[] { "FatPer100g cannot be negative." };
-            }
-            if (request.CarbsPer100g < 0)
-            {
-                errors["carbsPer100g"] = new[] { "CarbsPer100g cannot be negative." };
-            }
-
+            var errors = ValidateCreateProduct(request, out var cleanName, out var cleanBarcode, out var cleanBrand);
             if (errors.Count > 0)
             {
                 return EdiensResults.ValidationProblem(context.Request.Path, errors: errors);
             }
 
-            var cleanName = request.Name.Trim();
-            var existing = await db.Products
+            var existingByName = await db.Products
                 .AsNoTracking()
                 .FirstOrDefaultAsync(p => p.Name.ToLower() == cleanName.ToLower(), ct);
 
-            if (existing != null)
+            if (existingByName != null)
             {
-                return EdiensResults.ProblemDetails(
-                    StatusCodes.Status409Conflict,
-                    "Product already exists.",
-                    $"A product named '{existing.Name}' already exists.",
-                    ErrorCodes.ValidationFailed,
+                return CreateDuplicateProductConflict(
                     context.Request.Path,
-                    new
-                    {
-                        existingProduct = new ProductDto(
-                            existing.Id,
-                            existing.Name,
-                            existing.CaloriesPer100g,
-                            existing.ProteinPer100g,
-                            existing.FatPer100g,
-                            existing.CarbsPer100g,
-                            existing.Barcode)
-                    });
+                    $"A product named '{existingByName.Name}' already exists.",
+                    existingByName);
+            }
+
+            if (cleanBarcode != null)
+            {
+                var existingByBarcode = await db.Products
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(p => p.Barcode == cleanBarcode, ct);
+
+                if (existingByBarcode != null)
+                {
+                    return CreateDuplicateProductConflict(
+                        context.Request.Path,
+                        $"A product with barcode '{existingByBarcode.Barcode}' already exists.",
+                        existingByBarcode);
+                }
             }
 
             var now = DateTime.UtcNow;
-            var cleanBarcode = string.IsNullOrWhiteSpace(request.Barcode) ? null : request.Barcode.Trim();
             var product = new Product
             {
                 Id = Guid.NewGuid(),
                 Name = cleanName,
                 Barcode = cleanBarcode,
+                Brand = cleanBrand,
                 CaloriesPer100g = request.CaloriesPer100g,
                 ProteinPer100g = request.ProteinPer100g,
                 FatPer100g = request.FatPer100g,
@@ -205,20 +274,250 @@ public static partial class ProductEndpoints
             db.Products.Add(product);
             await db.SaveChangesAsync(ct);
 
-            var dto = new ProductDto(
-                product.Id,
-                product.Name,
-                product.CaloriesPer100g,
-                product.ProteinPer100g,
-                product.FatPer100g,
-                product.CarbsPer100g,
-                product.Barcode);
-
+            var dto = ToProductDto(product);
             return Results.Created($"/api/v1/products/{product.Id}", dto);
         })
         .WithName("CreateProduct")
         .WithSummary("Створити новий продукт у каталозі");
 
         return endpoints;
+    }
+
+    private static Dictionary<string, string[]> ValidateCreateProduct(
+        CreateProductRequest request,
+        out string cleanName,
+        out string? cleanBarcode,
+        out string? cleanBrand)
+    {
+        var errors = new Dictionary<string, string[]>();
+        cleanName = (request.Name ?? string.Empty).Trim();
+        cleanBarcode = string.IsNullOrWhiteSpace(request.Barcode) ? null : request.Barcode.Trim();
+        cleanBrand = string.IsNullOrWhiteSpace(request.Brand) ? null : request.Brand.Trim();
+
+        if (string.IsNullOrWhiteSpace(cleanName))
+        {
+            errors["name"] = new[] { "Product name is required and cannot be empty." };
+        }
+        else if (cleanName.Length > MaxProductNameLength)
+        {
+            errors["name"] = new[] { $"Product name cannot exceed {MaxProductNameLength} characters." };
+        }
+
+        if (cleanBrand != null && cleanBrand.Length > MaxBrandLength)
+        {
+            errors["brand"] = new[] { $"Brand cannot exceed {MaxBrandLength} characters." };
+        }
+
+        if (cleanBarcode != null && !BarcodeRegex().IsMatch(cleanBarcode))
+        {
+            errors["barcode"] = new[] { "Barcode must contain between 8 and 13 digits (EAN-8 or EAN-13 standard)." };
+        }
+
+        if (request.CaloriesPer100g < 0 || request.CaloriesPer100g > MaxCaloriesPer100g)
+        {
+            errors["caloriesPer100g"] = new[] { $"CaloriesPer100g must be between 0 and {MaxCaloriesPer100g}." };
+        }
+        if (request.ProteinPer100g < 0 || request.ProteinPer100g > MaxMacroGramsPer100g)
+        {
+            errors["proteinPer100g"] = new[] { $"ProteinPer100g must be between 0 and {MaxMacroGramsPer100g}." };
+        }
+        if (request.FatPer100g < 0 || request.FatPer100g > MaxMacroGramsPer100g)
+        {
+            errors["fatPer100g"] = new[] { $"FatPer100g must be between 0 and {MaxMacroGramsPer100g}." };
+        }
+        if (request.CarbsPer100g < 0 || request.CarbsPer100g > MaxMacroGramsPer100g)
+        {
+            errors["carbsPer100g"] = new[] { $"CarbsPer100g must be between 0 and {MaxMacroGramsPer100g}." };
+        }
+
+        return errors;
+    }
+
+    private static IResult CreateDuplicateProductConflict(string instance, string detail, Product existing)
+    {
+        return EdiensResults.ProblemDetails(
+            StatusCodes.Status409Conflict,
+            "Product already exists.",
+            detail,
+            ErrorCodes.ValidationFailed,
+            instance,
+            new
+            {
+                existingProduct = ToProductDto(existing)
+            });
+    }
+
+    private static ProductDto ToProductDto(Product product) =>
+        new(
+            product.Id,
+            product.Name,
+            product.CaloriesPer100g,
+            product.ProteinPer100g,
+            product.FatPer100g,
+            product.CarbsPer100g,
+            product.Barcode,
+            product.Brand);
+
+    private static ProductBarcodeDetailsResponse CreateUkrainianStubResponse(string cleanCode) =>
+        new(
+            Id: null,
+            Barcode: cleanCode,
+            Name: $"Продукт {cleanCode}",
+            Brand: "Український виробник",
+            CaloriesPer100g: 125.0m,
+            ProteinPer100g: 7.5m,
+            FatPer100g: 4.2m,
+            CarbsPer100g: 14.8m,
+            DataSource: "OpenFoodFacts",
+            IsCached: false);
+
+    private enum OpenFoodFactsLookupStatus
+    {
+        Found,
+        NotFound,
+        Unavailable
+    }
+
+    private sealed record OpenFoodFactsLookupResult(
+        OpenFoodFactsLookupStatus Status,
+        ProductBarcodeDetailsResponse? Product = null);
+
+    private static async Task<OpenFoodFactsLookupResult> LookupOpenFoodFactsAsync(
+        string cleanCode,
+        string baseUrl,
+        TimeSpan timeout,
+        IHttpClientFactory? httpClientFactory,
+        CancellationToken ct)
+    {
+        var client = httpClientFactory?.CreateClient("OpenFoodFacts") ?? SharedOpenFoodFactsClient;
+        var requestUrl = $"{baseUrl.TrimEnd('/')}/api/v2/product/{cleanCode}.json";
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(timeout);
+
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, requestUrl);
+                req.Headers.UserAgent.ParseAdd("EdiensApi/1.0 (+https://ediens.app)");
+
+                using var resp = await client.SendAsync(req, timeoutCts.Token);
+
+                if (resp.StatusCode == HttpStatusCode.NotFound)
+                {
+                    return new OpenFoodFactsLookupResult(OpenFoodFactsLookupStatus.NotFound);
+                }
+
+                if ((int)resp.StatusCode >= 500 || resp.StatusCode == HttpStatusCode.TooManyRequests)
+                {
+                    if (attempt == 0) continue;
+                    return new OpenFoodFactsLookupResult(OpenFoodFactsLookupStatus.Unavailable);
+                }
+
+                if (!resp.IsSuccessStatusCode)
+                {
+                    return new OpenFoodFactsLookupResult(OpenFoodFactsLookupStatus.Unavailable);
+                }
+
+                await using var stream = await resp.Content.ReadAsStreamAsync(timeoutCts.Token);
+                using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: timeoutCts.Token);
+                var root = doc.RootElement;
+
+                if (!root.TryGetProperty("status", out var statusEl) || statusEl.GetInt32() != 1)
+                {
+                    return new OpenFoodFactsLookupResult(OpenFoodFactsLookupStatus.NotFound);
+                }
+
+                if (!root.TryGetProperty("product", out var productEl))
+                {
+                    return new OpenFoodFactsLookupResult(OpenFoodFactsLookupStatus.NotFound);
+                }
+
+                var name = GetFirstNonEmptyString(productEl, "product_name_uk", "product_name", "product_name_en");
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    return new OpenFoodFactsLookupResult(OpenFoodFactsLookupStatus.NotFound);
+                }
+
+                var brand = GetFirstNonEmptyString(productEl, "brands");
+                decimal calories = 0m, protein = 0m, fat = 0m, carbs = 0m;
+
+                if (productEl.TryGetProperty("nutriments", out var nutriments))
+                {
+                    calories = GetNutrimentDecimal(nutriments, "energy-kcal_100g");
+                    protein = GetNutrimentDecimal(nutriments, "proteins_100g");
+                    fat = GetNutrimentDecimal(nutriments, "fat_100g");
+                    carbs = GetNutrimentDecimal(nutriments, "carbohydrates_100g");
+                }
+
+                return new OpenFoodFactsLookupResult(
+                    OpenFoodFactsLookupStatus.Found,
+                    new ProductBarcodeDetailsResponse(
+                        Id: null,
+                        Barcode: cleanCode,
+                        Name: name.Trim(),
+                        Brand: string.IsNullOrWhiteSpace(brand) ? null : brand.Trim(),
+                        CaloriesPer100g: Math.Max(0m, Math.Round(calories, 2)),
+                        ProteinPer100g: Math.Max(0m, Math.Round(protein, 2)),
+                        FatPer100g: Math.Max(0m, Math.Round(fat, 2)),
+                        CarbsPer100g: Math.Max(0m, Math.Round(carbs, 2)),
+                        DataSource: "OpenFoodFacts",
+                        IsCached: false));
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                if (attempt == 0) continue;
+                return new OpenFoodFactsLookupResult(OpenFoodFactsLookupStatus.Unavailable);
+            }
+            catch (HttpRequestException)
+            {
+                if (attempt == 0) continue;
+                return new OpenFoodFactsLookupResult(OpenFoodFactsLookupStatus.Unavailable);
+            }
+            catch (JsonException)
+            {
+                return new OpenFoodFactsLookupResult(OpenFoodFactsLookupStatus.Unavailable);
+            }
+        }
+
+        return new OpenFoodFactsLookupResult(OpenFoodFactsLookupStatus.Unavailable);
+    }
+
+    private static string? GetFirstNonEmptyString(JsonElement element, params string[] propertyNames)
+    {
+        foreach (var prop in propertyNames)
+        {
+            if (element.TryGetProperty(prop, out var val) && val.ValueKind == JsonValueKind.String)
+            {
+                var str = val.GetString();
+                if (!string.IsNullOrWhiteSpace(str))
+                {
+                    return str;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static decimal GetNutrimentDecimal(JsonElement nutriments, string propertyName)
+    {
+        if (!nutriments.TryGetProperty(propertyName, out var val))
+        {
+            return 0m;
+        }
+
+        if (val.ValueKind == JsonValueKind.Number && val.TryGetDecimal(out var num))
+        {
+            return num;
+        }
+
+        if (val.ValueKind == JsonValueKind.String &&
+            decimal.TryParse(val.GetString(), NumberStyles.Any, CultureInfo.InvariantCulture, out var parsed))
+        {
+            return parsed;
+        }
+
+        return 0m;
     }
 }

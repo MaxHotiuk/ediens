@@ -1,76 +1,175 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { MealType, MeasurementUnit } from '../../types/api';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { MealType, MeasurementUnit, ProductCatalogItem } from '../../types/api';
 import { Button } from '../../components/ui/Button';
-import { Input, FormField, FormLabel, FormError } from '../../components/ui/Input';
+import { Badge, FilterChip } from '../../components/ui/Badge';
+import { Input, Select, FormField, FormLabel, FormError } from '../../components/ui/Input';
 import { Card, CardHeader, CardTitle, CardContent } from '../../components/ui/Card';
-import { Utensils, Plus, Sparkles, Key, Search, Loader2 } from 'lucide-react';
-import { ediensApi, generateUuid } from '../../api/client';
+import { Utensils, Plus, Search, Loader2 } from 'lucide-react';
+import { ediensApi, generateUuid, EdiensApiError } from '../../api/client';
+import { calculateMacrosForAmount, inferDefaultUnit } from '../../lib/storageHeuristics';
+import { MEAL_TYPE_LIST } from './macroUtils';
+import { cn } from '../../lib/utils';
 
-export interface MealLogFormProps {
-  onLogMeal: (meal: {
-    mealType: MealType;
-    productName: string;
-    quantity: number;
-    unit: MeasurementUnit;
+export interface MealLogPayload {
+  mealType: MealType;
+  productName: string;
+  quantity: number;
+  unit: MeasurementUnit;
+  calories: number;
+  protein: number;
+  fat: number;
+  carbs: number;
+  idempotencyKey: string;
+  loggedAt: string;
+}
+
+export interface SelectedProductNutrition {
+  name: string;
+  caloriesPer100g: number;
+  proteinPer100g: number;
+  fatPer100g: number;
+  carbsPer100g: number;
+}
+
+export interface MealLogPrefillRequest {
+  version: number;
+  productName?: string;
+  quantity?: number;
+  unit?: MeasurementUnit;
+  mealType?: MealType;
+  per100g?: Omit<SelectedProductNutrition, 'name'> | null;
+  directMacros?: {
     calories: number;
     protein: number;
     fat: number;
     carbs: number;
-    idempotencyKey: string;
-  }) => void;
+  } | null;
+  focusInput?: boolean;
+  scrollIntoView?: boolean;
 }
 
-const QUICK_MEALS = [
-  { name: 'Вівсянка з бананом та медом', type: 'Breakfast' as MealType, qty: 250, unit: 'g' as MeasurementUnit, cal: 320, p: 11, f: 5, c: 58 },
-  { name: 'Омлет з 3 яєць зі шпинатом', type: 'Breakfast' as MealType, qty: 180, unit: 'g' as MeasurementUnit, cal: 260, p: 22, f: 18, c: 3 },
-  { name: 'Куряче філе на пару з рисом', type: 'Lunch' as MealType, qty: 350, unit: 'g' as MeasurementUnit, cal: 520, p: 48, f: 8, c: 62 },
-  { name: 'Сир кисломолочний 5% з ягодами', type: 'Snack' as MealType, qty: 200, unit: 'g' as MeasurementUnit, cal: 230, p: 28, f: 6, c: 14 },
-  { name: 'Запечений лосось з овочами', type: 'Dinner' as MealType, qty: 300, unit: 'g' as MeasurementUnit, cal: 480, p: 42, f: 22, c: 16 },
-];
-
-function getPieceRatio(productName: string): number {
-  const name = productName.toLowerCase();
-  if (name.includes('яйц') || name.includes('egg')) return 0.55;
-  if (name.includes('банан') || name.includes('banana')) return 1.20;
-  if (name.includes('яблук') || name.includes('apple')) return 1.50;
-  if (name.includes('апельсин') || name.includes('orange')) return 1.50;
-  if (name.includes('авокадо') || name.includes('avocado')) return 1.50;
-  if (name.includes('йогурт') || name.includes('yogurt')) return 1.25;
-  if (name.includes('батончик') || name.includes('bar')) return 0.50;
-  return 1.0;
+export interface MealLogFormProps {
+  onLogMeal: (meal: MealLogPayload) => Promise<void>;
+  prefill?: MealLogPrefillRequest | null;
 }
 
-export function MealLogForm({ onLogMeal }: MealLogFormProps) {
+const MACRO_INPUT_FIELDS = [
+  { key: 'calories', label: 'Калорії', unit: 'ккал', dot: '#B8F068' },
+  { key: 'protein', label: 'Білки', unit: 'г', dot: '#E85D5D' },
+  { key: 'fat', label: 'Жири', unit: 'г', dot: '#9FE870' },
+  { key: 'carbs', label: 'Вуглеводи', unit: 'г', dot: '#9B8AFB' },
+] as const;
+
+export function MealLogForm({ onLogMeal, prefill }: MealLogFormProps) {
   const [mealType, setMealType] = useState<MealType>('Breakfast');
   const [productName, setProductName] = useState('');
-  const [quantity, setQuantity] = useState<string>('200');
+  const [quantity, setQuantity] = useState<string>('150');
   const [unit, setUnit] = useState<MeasurementUnit>('g');
-  const [calories, setCalories] = useState<string>('300');
-  const [protein, setProtein] = useState<string>('25');
-  const [fat, setFat] = useState<string>('8');
-  const [carbs, setCarbs] = useState<string>('30');
+  const [calories, setCalories] = useState<string>('');
+  const [protein, setProtein] = useState<string>('');
+  const [fat, setFat] = useState<string>('');
+  const [carbs, setCarbs] = useState<string>('');
+  const [selectedProductNutrition, setSelectedProductNutrition] =
+    useState<SelectedProductNutrition | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [idempotencyKey, setIdempotencyKey] = useState<string>(() => generateUuid());
+  const [isHighlighted, setIsHighlighted] = useState(false);
 
-  // Product Autocomplete State
-  const [searchResults, setSearchResults] = useState<Array<{
-    id: string;
-    name: string;
-    barcode?: string;
-    brand?: string;
-    caloriesPer100g: number;
-    proteinPer100g: number;
-    fatPer100g: number;
-    carbsPer100g: number;
-  }>>([]);
+  const [searchResults, setSearchResults] = useState<ProductCatalogItem[]>([]);
   const [isSearching, setIsSearching] = useState(false);
   const [showDropdown, setShowDropdown] = useState(false);
-  const dropdownRef = useRef<HTMLDivElement>(null);
 
-  // Live search debouncing
+  const dropdownRef = useRef<HTMLDivElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
+  const qtyInputRef = useRef<HTMLInputElement>(null);
+
+  const applyCalculatedMacros = useCallback(
+    (
+      nutrition: SelectedProductNutrition,
+      name: string,
+      qtyStr: string,
+      targetUnit: MeasurementUnit
+    ) => {
+      const qty = parseFloat(qtyStr);
+      const calculated = calculateMacrosForAmount(
+        nutrition,
+        name,
+        Number.isFinite(qty) && qty > 0 ? qty : 0,
+        targetUnit
+      );
+      setCalories(String(calculated.calories));
+      setProtein(String(calculated.protein));
+      setFat(String(calculated.fat));
+      setCarbs(String(calculated.carbs));
+    },
+    []
+  );
+
+  // Sync external prefill requests (quick-action, search pick, inventory pick, repeat edit)
+  useEffect(() => {
+    if (!prefill) return;
+
+    if (prefill.mealType) {
+      setMealType(prefill.mealType);
+    }
+
+    if (prefill.productName !== undefined) {
+      const nextName = prefill.productName;
+      const nextUnit = prefill.unit ?? inferDefaultUnit(nextName);
+      const nextQty = prefill.quantity ?? (nextUnit === 'pcs' ? 1 : nextUnit === 'ml' ? 250 : 150);
+      const nextQtyStr = String(nextQty);
+
+      setProductName(nextName);
+      setUnit(nextUnit);
+      setQuantity(nextQtyStr);
+      setShowDropdown(false);
+      setError(null);
+
+      if (prefill.per100g) {
+        const nutrition: SelectedProductNutrition = {
+          name: nextName,
+          ...prefill.per100g,
+        };
+        setSelectedProductNutrition(nutrition);
+        applyCalculatedMacros(nutrition, nextName, nextQtyStr, nextUnit);
+      } else if (prefill.directMacros) {
+        setSelectedProductNutrition(null);
+        setCalories(String(prefill.directMacros.calories));
+        setProtein(String(prefill.directMacros.protein));
+        setFat(String(prefill.directMacros.fat));
+        setCarbs(String(prefill.directMacros.carbs));
+      } else {
+        setSelectedProductNutrition(null);
+      }
+    }
+
+    if (prefill.scrollIntoView) {
+      cardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+
+    setIsHighlighted(true);
+    const highlightTimer = setTimeout(() => setIsHighlighted(false), 1200);
+
+    const focusTimer = setTimeout(() => {
+      if (prefill.focusInput) {
+        nameInputRef.current?.focus();
+      } else if (prefill.per100g || prefill.directMacros) {
+        qtyInputRef.current?.focus();
+      }
+    }, 120);
+
+    return () => {
+      clearTimeout(highlightTimer);
+      clearTimeout(focusTimer);
+    };
+  }, [prefill, applyCalculatedMacros]);
+
+  // Inline product catalog autocomplete when typing directly in form input
   useEffect(() => {
     const query = productName.trim();
-    if (query.length < 2) {
+    if (query.length < 2 || (selectedProductNutrition && query === selectedProductNutrition.name)) {
       setSearchResults([]);
       setShowDropdown(false);
       return;
@@ -82,7 +181,7 @@ export function MealLogForm({ onLogMeal }: MealLogFormProps) {
         const results = await ediensApi.products.search(query, 6);
         setSearchResults(results);
         setShowDropdown(results.length > 0);
-      } catch (e) {
+      } catch {
         setSearchResults([]);
       } finally {
         setIsSearching(false);
@@ -90,9 +189,8 @@ export function MealLogForm({ onLogMeal }: MealLogFormProps) {
     }, 250);
 
     return () => clearTimeout(timer);
-  }, [productName]);
+  }, [productName, selectedProductNutrition]);
 
-  // Close dropdown on click outside
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
       if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
@@ -103,65 +201,59 @@ export function MealLogForm({ onLogMeal }: MealLogFormProps) {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  const handleSelectProduct = (product: {
-    id: string;
-    name: string;
-    brand?: string;
-    caloriesPer100g: number;
-    proteinPer100g: number;
-    fatPer100g: number;
-    carbsPer100g: number;
-  }) => {
-    setProductName(product.name);
-    setShowDropdown(false);
-    setError(null);
+  const handleSelectProduct = (product: ProductCatalogItem) => {
+    const nutrition: SelectedProductNutrition = {
+      name: product.name,
+      caloriesPer100g: product.caloriesPer100g,
+      proteinPer100g: product.proteinPer100g,
+      fatPer100g: product.fatPer100g,
+      carbsPer100g: product.carbsPer100g,
+    };
 
+    const inferredUnit = inferDefaultUnit(product.name);
     const lowerName = product.name.toLowerCase();
-    let selectedUnit: MeasurementUnit = 'g';
-    let defaultQty = 100;
+    const defaultQty =
+      inferredUnit === 'pcs'
+        ? lowerName.includes('яйц')
+          ? 2
+          : 1
+        : inferredUnit === 'ml'
+          ? 250
+          : 150;
+    const defaultQtyStr = String(defaultQty);
 
-    if (lowerName.includes('яйц') || lowerName.includes('банан') || lowerName.includes('яблук') || lowerName.includes('авокадо')) {
-      selectedUnit = 'pcs';
-      defaultQty = lowerName.includes('яйц') ? 2 : 1;
-    } else if (lowerName.includes('молоко') || lowerName.includes('напій') || lowerName.includes('сік')) {
-      selectedUnit = 'ml';
-      defaultQty = 250;
-    } else {
-      selectedUnit = 'g';
-      defaultQty = 150;
-    }
-
-    setUnit(selectedUnit);
-    setQuantity(String(defaultQty));
-
-    // Calculate macros based on unit and ratio
-    let ratio: number;
-    if (selectedUnit === 'pcs') {
-      ratio = defaultQty * getPieceRatio(product.name);
-    } else {
-      ratio = defaultQty / 100.0;
-    }
-
-    setCalories(String(Math.round(product.caloriesPer100g * ratio)));
-    setProtein(String(Math.round(product.proteinPer100g * ratio)));
-    setFat(String(Math.round(product.fatPer100g * ratio)));
-    setCarbs(String(Math.round(product.carbsPer100g * ratio)));
-  };
-
-  const handleSelectQuick = (meal: typeof QUICK_MEALS[0]) => {
-    setProductName(meal.name);
-    setMealType(meal.type);
-    setQuantity(String(meal.qty));
-    setUnit(meal.unit);
-    setCalories(String(meal.cal));
-    setProtein(String(meal.p));
-    setFat(String(meal.f));
-    setCarbs(String(meal.c));
+    setProductName(product.name);
+    setSelectedProductNutrition(nutrition);
+    setUnit(inferredUnit);
+    setQuantity(defaultQtyStr);
     setShowDropdown(false);
     setError(null);
+
+    applyCalculatedMacros(nutrition, product.name, defaultQtyStr, inferredUnit);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleProductNameChange = (value: string) => {
+    setProductName(value);
+    if (selectedProductNutrition && value.trim() !== selectedProductNutrition.name) {
+      setSelectedProductNutrition(null);
+    }
+  };
+
+  const handleQuantityChange = (nextQty: string) => {
+    setQuantity(nextQty);
+    if (selectedProductNutrition) {
+      applyCalculatedMacros(selectedProductNutrition, productName, nextQty, unit);
+    }
+  };
+
+  const handleUnitChange = (nextUnit: MeasurementUnit) => {
+    setUnit(nextUnit);
+    if (selectedProductNutrition) {
+      applyCalculatedMacros(selectedProductNutrition, productName, quantity, nextUnit);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!productName.trim()) {
       setError('Вкажіть назву страви або продукту.');
@@ -169,156 +261,178 @@ export function MealLogForm({ onLogMeal }: MealLogFormProps) {
     }
 
     const qty = parseFloat(quantity);
-    const cal = parseFloat(calories);
-    const p = parseFloat(protein);
-    const f = parseFloat(fat);
-    const c = parseFloat(carbs);
+    const cal = calories.trim() === '' ? NaN : parseFloat(calories);
+    const p = protein.trim() === '' ? 0 : parseFloat(protein);
+    const f = fat.trim() === '' ? 0 : parseFloat(fat);
+    const c = carbs.trim() === '' ? 0 : parseFloat(carbs);
 
-    if (isNaN(qty) || qty <= 0 || isNaN(cal) || cal < 0) {
-      setError('Некоректні параметри страви (VALIDATION_FAILED: quantity > 0, calories >= 0).');
+    if (
+      isNaN(qty) ||
+      qty <= 0 ||
+      isNaN(cal) ||
+      cal < 0 ||
+      isNaN(p) ||
+      p < 0 ||
+      isNaN(f) ||
+      f < 0 ||
+      isNaN(c) ||
+      c < 0
+    ) {
+      setError('Перевірте кількість (більше 0) та значення калорій і макросів (не менше 0).');
       return;
     }
 
     setError(null);
+    setIsSubmitting(true);
 
-    onLogMeal({
-      mealType,
-      productName: productName.trim(),
-      quantity: qty,
-      unit,
-      calories: Math.round(cal),
-      protein: Math.round(p || 0),
-      fat: Math.round(f || 0),
-      carbs: Math.round(c || 0),
-      idempotencyKey,
-    });
+    try {
+      await onLogMeal({
+        mealType,
+        productName: productName.trim(),
+        quantity: qty,
+        unit,
+        calories: Math.round(cal),
+        protein: Math.round(p * 10) / 10,
+        fat: Math.round(f * 10) / 10,
+        carbs: Math.round(c * 10) / 10,
+        idempotencyKey,
+        loggedAt: new Date().toISOString(),
+      });
 
-    // Reset with new UUID for next entry
-    setProductName('');
-    setShowDropdown(false);
-    setIdempotencyKey(generateUuid());
+      setProductName('');
+      setSelectedProductNutrition(null);
+      setCalories('');
+      setProtein('');
+      setFat('');
+      setCarbs('');
+      setShowDropdown(false);
+      setIdempotencyKey(generateUuid());
+    } catch (err: unknown) {
+      const msg =
+        err instanceof EdiensApiError
+          ? err.problem?.detail || err.message
+          : 'Не вдалося зберегти прийом їжі. Спробуйте ще раз.';
+      setError(msg);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const macroValues: Record<(typeof MACRO_INPUT_FIELDS)[number]['key'], string> = {
+    calories,
+    protein,
+    fat,
+    carbs,
+  };
+
+  const macroSetters: Record<(typeof MACRO_INPUT_FIELDS)[number]['key'], (v: string) => void> = {
+    calories: setCalories,
+    protein: setProtein,
+    fat: setFat,
+    carbs: setCarbs,
   };
 
   return (
-    <Card className="border-zinc-800/80 bg-zinc-950/70">
+    <Card
+      ref={cardRef}
+      id="meal-log-form"
+      className={cn(
+        'transition-all duration-300',
+        isHighlighted && 'border-[#C8F560]/45 ring-2 ring-[#C8F560]/20'
+      )}
+    >
       <CardHeader className="pb-3">
-        <div className="flex items-center justify-between">
-          <CardTitle className="text-base font-semibold flex items-center gap-2">
-            <Utensils className="h-4 w-4 text-emerald-400" />
-            <span>Логування прийому їжі</span>
+        <div className="flex items-center justify-between gap-2">
+          <CardTitle className="flex items-center gap-2 text-base font-semibold">
+            <span className="flex h-8 w-8 items-center justify-center rounded-xl border border-[#C8F560]/20 bg-[#C8F560]/10 text-[#C8F560]">
+              <Utensils className="h-4 w-4" />
+            </span>
+            <span>Запис прийому їжі</span>
           </CardTitle>
-          <div className="flex items-center gap-1.5 text-[10px] font-mono text-zinc-500 bg-zinc-900 px-2 py-0.5 rounded border border-zinc-800">
-            <Key className="h-2.5 w-2.5 text-zinc-400" />
-            <span>Idempotency-Key: {idempotencyKey.slice(0, 8)}...</span>
-          </div>
+
+          {selectedProductNutrition && (
+            <Badge variant="fefo-fresh" className="font-sans text-[11px]">
+              Авто-КБЖВ
+            </Badge>
+          )}
         </div>
       </CardHeader>
-      <CardContent>
-        {/* Quick Presets */}
-        <div className="mb-4">
-          <div className="text-[11px] font-medium text-zinc-400 uppercase tracking-wider mb-2 flex items-center gap-1.5">
-            <Sparkles className="h-3 w-3 text-amber-400" />
-            <span>Швидкий вибір популярних страв:</span>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {QUICK_MEALS.map((m) => (
-              <button
-                key={m.name}
-                type="button"
-                onClick={() => handleSelectQuick(m)}
-                className="text-xs px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-white hover:border-zinc-700 transition-colors"
-              >
-                {m.name}
-              </button>
-            ))}
-          </div>
-        </div>
 
+      <CardContent>
         <form onSubmit={handleSubmit} className="space-y-4">
-          {/* Meal Type Tabs */}
-          <div>
-            <FormLabel>Тип прийому їжі:</FormLabel>
-            <div className="grid grid-cols-4 gap-1.5 mt-1">
-              {(
-                [
-                  { id: 'Breakfast', label: 'Сніданок' },
-                  { id: 'Lunch', label: 'Обід' },
-                  { id: 'Dinner', label: 'Вечеря' },
-                  { id: 'Snack', label: 'Перекус' },
-                ] as const
-              ).map((tab) => (
-                <button
+          <div className="space-y-2">
+            <FormLabel uppercase>Прийом їжі</FormLabel>
+            <div className="flex flex-wrap gap-2">
+              {MEAL_TYPE_LIST.map((tab) => (
+                <FilterChip
                   key={tab.id}
-                  type="button"
+                  active={mealType === tab.id}
+                  disabled={isSubmitting}
                   onClick={() => setMealType(tab.id)}
-                  className={`py-1.5 text-xs font-medium rounded-lg border transition-all ${
-                    mealType === tab.id
-                      ? 'bg-zinc-800 text-white border-zinc-600 shadow-sm'
-                      : 'bg-zinc-950 border-zinc-800/80 text-zinc-400 hover:text-zinc-200'
-                  }`}
+                  className="h-8 px-3.5"
                 >
                   {tab.label}
-                </button>
+                </FilterChip>
               ))}
             </div>
           </div>
 
-          {/* Name & Quantity */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="sm:col-span-2 relative" ref={dropdownRef}>
+          <div className="space-y-3">
+            <div className="relative" ref={dropdownRef}>
               <FormField>
                 <FormLabel htmlFor="meal-name" required>
-                  Назва страви / продукту:
+                  Назва страви або продукту
                 </FormLabel>
                 <div className="relative">
                   <Input
+                    ref={nameInputRef}
                     id="meal-name"
-                    placeholder="Почніть вводити назву для автодоповнення..."
+                    placeholder="Наприклад, Куряче філе або Вівсянка..."
                     value={productName}
-                    onChange={(e) => setProductName(e.target.value)}
+                    onChange={(e) => handleProductNameChange(e.target.value)}
                     onFocus={() => {
                       if (searchResults.length > 0) setShowDropdown(true);
                     }}
+                    disabled={isSubmitting}
                     autoComplete="off"
                   />
                   {isSearching && (
-                    <div className="absolute right-3 top-1/2 -translate-y-1/2">
-                      <Loader2 className="h-4 w-4 animate-spin text-zinc-500" />
+                    <div className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2">
+                      <Loader2 className="h-4 w-4 animate-spin text-[#52D6A8]" />
                     </div>
                   )}
                 </div>
               </FormField>
 
-              {/* Autocomplete Dropdown */}
               {showDropdown && searchResults.length > 0 && (
-                <div className="absolute z-50 left-0 right-0 mt-1 bg-zinc-900 border border-zinc-700/80 rounded-lg shadow-xl overflow-hidden max-h-60 overflow-y-auto">
-                  <div className="px-3 py-1.5 text-[10px] uppercase font-semibold text-zinc-400 bg-zinc-950/70 border-b border-zinc-800 flex items-center gap-1.5">
-                    <Search className="h-3 w-3 text-emerald-400" />
-                    <span>Знайдено в каталозі:</span>
+                <div className="absolute left-0 right-0 z-50 mt-1.5 max-h-60 overflow-y-auto rounded-2xl border border-white/[0.1] bg-[#181E1B] shadow-2xl">
+                  <div className="flex items-center gap-1.5 border-b border-white/[0.06] bg-[#141916] px-3.5 py-2 text-[10px] font-semibold uppercase tracking-wider text-[#7E8B84]">
+                    <Search className="h-3 w-3 text-[#52D6A8]" />
+                    <span>Каталог продуктів</span>
                   </div>
                   {searchResults.map((product) => (
                     <button
                       key={product.id}
                       type="button"
                       onClick={() => handleSelectProduct(product)}
-                      className="w-full text-left px-3 py-2 hover:bg-zinc-800/70 border-b border-zinc-800/40 last:border-b-0 transition-colors flex items-center justify-between gap-2"
+                      className="flex w-full items-center justify-between gap-2 border-b border-white/[0.05] px-3.5 py-2.5 text-left transition-colors last:border-b-0 hover:bg-white/[0.05]"
                     >
                       <div className="min-w-0">
-                        <div className="text-xs font-medium text-zinc-100 truncate">
+                        <div className="truncate text-xs font-medium text-[#F3F6F4]">
                           {product.name}
                         </div>
                         {product.brand && (
-                          <div className="text-[10px] text-zinc-400 truncate">
+                          <div className="truncate text-[10px] text-[#7E8B84]">
                             {product.brand}
                           </div>
                         )}
                       </div>
-                      <div className="shrink-0 text-right">
-                        <div className="text-xs font-mono font-semibold text-amber-400">
+                      <div className="shrink-0 text-right tabular-nums">
+                        <div className="text-xs font-semibold text-[#C8F560]">
                           {product.caloriesPer100g} ккал
                         </div>
-                        <div className="text-[9px] font-mono text-zinc-400">
-                          Б:{product.proteinPer100g} Ж:{product.fatPer100g} В:{product.carbsPer100g}
+                        <div className="text-[10px] text-[#7E8B84]">
+                          Б:{product.proteinPer100g} В:{product.carbsPer100g} Ж:{product.fatPer100g}
                         </div>
                       </div>
                     </button>
@@ -327,91 +441,92 @@ export function MealLogForm({ onLogMeal }: MealLogFormProps) {
               )}
             </div>
 
-            <div>
-              <FormField>
-                <FormLabel htmlFor="meal-qty" required>
-                  Порція:
-                </FormLabel>
-                <div className="flex gap-1.5">
-                  <Input
-                    id="meal-qty"
-                    type="number"
-                    min="1"
-                    value={quantity}
-                    onChange={(e) => setQuantity(e.target.value)}
-                  />
-                  <select
-                    value={unit}
-                    onChange={(e) => setUnit(e.target.value as MeasurementUnit)}
-                    className="w-16 rounded-lg bg-zinc-950 border border-zinc-800 px-2 text-xs font-mono text-zinc-100 outline-none"
-                  >
-                    <option value="g">г</option>
-                    <option value="ml">мл</option>
-                    <option value="pcs">шт</option>
-                  </select>
-                </div>
-              </FormField>
-            </div>
+            <FormField>
+              <FormLabel htmlFor="meal-qty" required>
+                Порція
+              </FormLabel>
+              <div className="grid grid-cols-[1fr_92px] gap-2">
+                <Input
+                  ref={qtyInputRef}
+                  id="meal-qty"
+                  type="number"
+                  min="0.1"
+                  step="any"
+                  value={quantity}
+                  disabled={isSubmitting}
+                  onChange={(e) => handleQuantityChange(e.target.value)}
+                />
+                <Select
+                  aria-label="Одиниця виміру"
+                  value={unit}
+                  disabled={isSubmitting}
+                  onChange={(e) => handleUnitChange(e.target.value as MeasurementUnit)}
+                >
+                  <option value="g">г</option>
+                  <option value="ml">мл</option>
+                  <option value="pcs">шт</option>
+                </Select>
+              </div>
+            </FormField>
           </div>
 
-          {/* Nutritional Breakdown Inputs */}
-          <div>
-            <FormLabel>Розрахунок нутрієнтів (КБЖВ):</FormLabel>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mt-1">
-              <div className="p-2.5 rounded-lg bg-zinc-900/60 border border-amber-900/30 space-y-1">
-                <span className="text-[10px] uppercase font-bold text-amber-400">Калорії (ккал)</span>
-                <input
-                  type="number"
-                  min="0"
-                  value={calories}
-                  onChange={(e) => setCalories(e.target.value)}
-                  className="w-full bg-zinc-950 border border-zinc-800 rounded px-2 py-1 text-sm font-mono text-amber-300"
-                />
-              </div>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <FormLabel uppercase>Нутрієнти порції</FormLabel>
+              {selectedProductNutrition && (
+                <span className="text-[11px] text-[#52D6A8]">
+                  Перерахунок за каталогом
+                </span>
+              )}
+            </div>
 
-              <div className="p-2.5 rounded-lg bg-zinc-900/60 border border-sky-900/30 space-y-1">
-                <span className="text-[10px] uppercase font-bold text-sky-400">Білки (г)</span>
-                <input
-                  type="number"
-                  min="0"
-                  value={protein}
-                  onChange={(e) => setProtein(e.target.value)}
-                  className="w-full bg-zinc-950 border border-zinc-800 rounded px-2 py-1 text-sm font-mono text-sky-300"
-                />
-              </div>
-
-              <div className="p-2.5 rounded-lg bg-zinc-900/60 border border-rose-900/30 space-y-1">
-                <span className="text-[10px] uppercase font-bold text-rose-400">Жири (г)</span>
-                <input
-                  type="number"
-                  min="0"
-                  value={fat}
-                  onChange={(e) => setFat(e.target.value)}
-                  className="w-full bg-zinc-950 border border-zinc-800 rounded px-2 py-1 text-sm font-mono text-rose-300"
-                />
-              </div>
-
-              <div className="p-2.5 rounded-lg bg-zinc-900/60 border border-emerald-900/30 space-y-1">
-                <span className="text-[10px] uppercase font-bold text-emerald-400">Вуглеводи (г)</span>
-                <input
-                  type="number"
-                  min="0"
-                  value={carbs}
-                  onChange={(e) => setCarbs(e.target.value)}
-                  className="w-full bg-zinc-950 border border-zinc-800 rounded px-2 py-1 text-sm font-mono text-emerald-300"
-                />
-              </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              {MACRO_INPUT_FIELDS.map((field) => (
+                <div
+                  key={field.key}
+                  className="rounded-2xl border border-white/[0.06] bg-[#151A17] p-3 transition-colors focus-within:border-white/[0.14]"
+                >
+                  <label
+                    htmlFor={`meal-${field.key}`}
+                    className="flex items-center gap-1.5 text-[11px] font-medium text-[#8D9B93]"
+                  >
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: field.dot }}
+                      aria-hidden="true"
+                    />
+                    <span>{field.label}</span>
+                  </label>
+                  <div className="mt-1.5 flex items-baseline gap-1.5">
+                    <input
+                      id={`meal-${field.key}`}
+                      type="number"
+                      min="0"
+                      step="any"
+                      placeholder="0"
+                      value={macroValues[field.key]}
+                      disabled={isSubmitting}
+                      onChange={(e) => macroSetters[field.key](e.target.value)}
+                      className="w-full bg-transparent text-base font-semibold text-[#F3F6F4] tabular-nums placeholder:text-[#5A655F] focus:outline-none"
+                    />
+                    <span className="shrink-0 text-xs text-[#7E8B84]">{field.unit}</span>
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
 
           {error && <FormError message={error} />}
 
-          <div className="flex justify-end pt-2">
+          <div className="pt-1">
             <Button
-              variant="default"
-              size="sm"
+              variant="primary"
+              size="pill-lg"
               type="submit"
-              icon={<Plus className="h-4 w-4 text-zinc-950" />}
+              loading={isSubmitting}
+              disabled={isSubmitting}
+              icon={<Plus className="h-4 w-4 text-[#0A0D0B]" />}
+              className="w-full"
             >
               Залогувати прийом їжі
             </Button>

@@ -16,6 +16,18 @@ public record JoinHouseholdRequest(
     [property: JsonPropertyName("inviteCode")] string InviteCode
 );
 
+public record CreateHouseholdRequest(
+    [property: JsonPropertyName("name")] string Name
+);
+
+public record UpdateHouseholdRequest(
+    [property: JsonPropertyName("name")] string Name
+);
+
+public record UpdateHouseholdMemberRoleRequest(
+    [property: JsonPropertyName("role")] string Role
+);
+
 public record HouseholdMemberResponse(
     [property: JsonPropertyName("userId")] Guid UserId,
     [property: JsonPropertyName("email")] string Email,

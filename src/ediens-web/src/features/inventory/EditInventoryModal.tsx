@@ -1,10 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { Modal } from '../../components/ui/Modal';
 import { Button } from '../../components/ui/Button';
+import { FilterChip } from '../../components/ui/Badge';
 import { Input, FormField, FormLabel, FormError } from '../../components/ui/Input';
 import { InventoryItem, StorageLocation } from '../../types/api';
 import { ediensApi, EdiensApiError } from '../../api/client';
-import { Refrigerator, Archive, Snowflake, Calendar, Check, Loader2, ShieldCheck } from 'lucide-react';
+import { toEndOfDayUtcIso } from '../../lib/storageHeuristics';
+import { Refrigerator, Archive, Snowflake, Calendar, Check, AlertCircle } from 'lucide-react';
 
 export interface EditInventoryModalProps {
   isOpen: boolean;
@@ -12,7 +14,26 @@ export interface EditInventoryModalProps {
   onClose: () => void;
   onSave: (updatedItem: InventoryItem) => void;
   onShowToast: (title: string, desc: string, variant?: 'info' | 'success' | 'warning' | 'error') => void;
-  onConflict?: (item: InventoryItem, serverQuantity: number, currentETag: string, attemptedQuantity: number, modifiedBy?: string) => void;
+  onConflict?: (
+    item: InventoryItem,
+    serverQuantity: number,
+    currentETag: string,
+    attemptedQuantity: number,
+    modifiedBy?: string
+  ) => void;
+}
+
+function toDateInputValue(isoOrDate: string): string {
+  if (!isoOrDate) return '';
+  if (isoOrDate.includes('T')) {
+    return isoOrDate.split('T')[0];
+  }
+  const d = new Date(isoOrDate);
+  if (Number.isNaN(d.getTime())) return '';
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
 }
 
 export function EditInventoryModal({
@@ -28,45 +49,41 @@ export function EditInventoryModal({
   const [expiresAt, setExpiresAt] = useState<string>('');
   const [errorQuantity, setErrorQuantity] = useState<string | null>(null);
   const [errorExpiresAt, setErrorExpiresAt] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
     if (item) {
       setLocation(item.location);
       setQuantity(item.quantity.toString());
-      if (item.expiresAt) {
-        const d = new Date(item.expiresAt);
-        const yyyy = d.getFullYear();
-        const mm = String(d.getMonth() + 1).padStart(2, '0');
-        const dd = String(d.getDate()).padStart(2, '0');
-        setExpiresAt(`${yyyy}-${mm}-${dd}`);
-      } else {
-        setExpiresAt('');
-      }
+      setExpiresAt(item.expiresAt ? toDateInputValue(item.expiresAt) : '');
       setErrorQuantity(null);
       setErrorExpiresAt(null);
+      setSubmitError(null);
     }
   }, [item]);
 
   if (!item) return null;
 
   const handleAddDays = (days: number) => {
-    const base = expiresAt ? new Date(expiresAt) : new Date();
+    const base = expiresAt ? new Date(`${expiresAt}T12:00:00`) : new Date();
     base.setDate(base.getDate() + days);
     const yyyy = base.getFullYear();
     const mm = String(base.getMonth() + 1).padStart(2, '0');
     const dd = String(base.getDate()).padStart(2, '0');
     setExpiresAt(`${yyyy}-${mm}-${dd}`);
+    if (errorExpiresAt) setErrorExpiresAt(null);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorQuantity(null);
     setErrorExpiresAt(null);
+    setSubmitError(null);
 
     const qtyNum = parseFloat(quantity);
     if (isNaN(qtyNum) || qtyNum < 0) {
-      setErrorQuantity('Кількість не може бути від\'ємною');
+      setErrorQuantity("Кількість не може бути від'ємною");
       return;
     }
 
@@ -77,7 +94,7 @@ export function EditInventoryModal({
 
     setIsSubmitting(true);
     try {
-      const expirationDateIso = new Date(`${expiresAt}T23:59:59.000Z`).toISOString();
+      const expirationDateIso = toEndOfDayUtcIso(expiresAt);
       const updated = await ediensApi.inventory.updateItem(
         item.id,
         {
@@ -88,9 +105,10 @@ export function EditInventoryModal({
         item.etag
       );
 
+      const locLabel = location === 'Freezer' ? 'Морозилка' : location === 'Pantry' ? 'Комора' : 'Холодильник';
       onShowToast(
         'Партію оновлено',
-        `«${item.productName}» успішно оновлено (${qtyNum} ${item.unit}, ${location}).`,
+        `«${item.productName}» оновлено (${qtyNum} ${item.unit}, ${locLabel}).`,
         'success'
       );
       onSave(updated);
@@ -100,16 +118,19 @@ export function EditInventoryModal({
         const ext = err.problem?.extensions as Record<string, unknown> | undefined;
         const serverQty = typeof ext?.currentQuantity === 'number' ? ext.currentQuantity : item.quantity;
         const currentETag = typeof ext?.currentETag === 'string' ? ext.currentETag : item.etag;
-        const modifiedBy = typeof ext?.lastModifiedBy === 'string' ? ext.lastModifiedBy : 'іншим учасником домогосподарства';
+        const rawModifiedBy = typeof ext?.lastModifiedBy === 'string' ? ext.lastModifiedBy : undefined;
+        const modifiedBy =
+          rawModifiedBy && rawModifiedBy !== 'HouseholdMember' ? rawModifiedBy : 'іншим учасником';
 
         onClose();
         if (onConflict) {
           onConflict(item, serverQty, currentETag, qtyNum, modifiedBy);
         } else {
-          onShowToast('Конфлікт 409', 'Партію було змінено паралельно. Оновіть сторінку.', 'warning');
+          onShowToast('Дані продукту змінились', 'Партію було оновлено іншим учасником. Оновіть список.', 'warning');
         }
       } else {
-        const msg = err instanceof EdiensApiError ? (err.problem?.detail || err.message) : 'Помилка оновлення партії';
+        const msg = err instanceof EdiensApiError ? err.problem?.detail || err.message : 'Помилка оновлення партії';
+        setSubmitError(msg);
         onShowToast('Помилка', msg, 'error');
       }
     } finally {
@@ -121,140 +142,141 @@ export function EditInventoryModal({
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title={
-        <div className="flex items-center gap-2">
-          <span>Редагувати партію продукту</span>
-        </div>
-      }
-      description={`Зміна параметрів партії «${item.productName}» з оптимістичним контролем версій.`}
+      title={<span>Редагувати продукт</span>}
+      description={`Оновіть кількість, зону зберігання або термін придатності для «${item.productName}».`}
       maxWidth="md"
-      footer={
-        <div className="flex items-center justify-between w-full">
-          <div className="flex items-center gap-1.5 text-[11px] font-mono text-zinc-500">
-            <ShieldCheck className="h-3.5 w-3.5 text-sky-400" />
-            <span>ETag: {item.etag}</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <Button variant="ghost" size="sm" onClick={onClose} disabled={isSubmitting}>
-              Скасувати
-            </Button>
-            <Button
-              variant="default"
-              size="sm"
-              icon={isSubmitting ? <Loader2 className="h-4 w-4 animate-spin text-zinc-950" /> : <Check className="h-4 w-4 text-zinc-950" />}
-              onClick={handleSubmit}
-              disabled={isSubmitting}
-            >
-              {isSubmitting ? 'Збереження...' : 'Зберегти зміни'}
-            </Button>
-          </div>
-        </div>
-      }
     >
       <form onSubmit={handleSubmit} className="space-y-4 pt-1">
-        {/* Product Name Display */}
-        <div className="p-3 rounded-xl bg-zinc-900/60 border border-zinc-800/80 flex items-center justify-between">
-          <div>
-            <div className="text-[11px] font-medium text-zinc-400 uppercase tracking-wider">Продукт</div>
-            <div className="text-sm font-semibold text-zinc-100 mt-0.5">{item.productName}</div>
+        {/* Product Name Summary Pill */}
+        <div className="px-4 py-3 rounded-2xl bg-[#111613] border border-white/[0.06] flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[11px] font-medium text-[#7E8B84] uppercase tracking-[0.08em]">
+              Продукт
+            </div>
+            <div className="text-sm font-semibold text-[#F3F6F4] mt-0.5 truncate">
+              {item.productName}
+            </div>
           </div>
-          <div className="text-right">
-            <div className="text-[11px] font-mono text-zinc-500">Одиниця виміру</div>
-            <div className="text-sm font-bold font-mono text-sky-400">{item.unit}</div>
-          </div>
+          <span className="shrink-0 rounded-full bg-[#181E1B] border border-white/[0.08] px-3 py-1 text-xs font-mono font-semibold text-[#52D6A8]">
+            {item.unit}
+          </span>
         </div>
 
-        {/* Location selector */}
+        {/* Location Selector */}
         <FormField>
           <FormLabel>Локація зберігання</FormLabel>
-          <div className="grid grid-cols-3 gap-2 mt-1.5">
-            {[
-              { id: 'Fridge', label: 'Холодильник', icon: <Refrigerator className="h-4 w-4 text-sky-400" /> },
-              { id: 'Freezer', label: 'Морозилка', icon: <Snowflake className="h-4 w-4 text-cyan-400" /> },
-              { id: 'Pantry', label: 'Комора', icon: <Archive className="h-4 w-4 text-amber-400" /> },
-            ].map((loc) => (
-              <button
-                type="button"
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            {(
+              [
+                { id: 'Fridge', label: 'Холодильник', icon: <Refrigerator className="h-3.5 w-3.5" /> },
+                { id: 'Freezer', label: 'Морозилка', icon: <Snowflake className="h-3.5 w-3.5" /> },
+                { id: 'Pantry', label: 'Комора', icon: <Archive className="h-3.5 w-3.5" /> },
+              ] as const
+            ).map((loc) => (
+              <FilterChip
                 key={loc.id}
-                onClick={() => setLocation(loc.id as StorageLocation)}
-                className={`flex flex-col items-center justify-center gap-1.5 p-3 rounded-xl border text-xs font-medium transition-all ${
-                  location === loc.id
-                    ? 'border-sky-500 bg-sky-950/30 text-white shadow-sm ring-1 ring-sky-500/50'
-                    : 'border-zinc-800 bg-zinc-900/50 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700'
-                }`}
+                active={location === loc.id}
+                icon={loc.icon}
+                onClick={() => setLocation(loc.id)}
               >
-                {loc.icon}
-                <span>{loc.label}</span>
-              </button>
+                {loc.label}
+              </FilterChip>
             ))}
           </div>
         </FormField>
 
         {/* Quantity */}
         <FormField>
-          <FormLabel required>Точна кількість ({item.unit})</FormLabel>
-          <div className="relative mt-1">
-            <Input
-              type="number"
-              step="any"
-              min="0"
-              value={quantity}
-              error={errorQuantity || undefined}
-              onChange={(e) => {
-                setQuantity(e.target.value);
-                if (errorQuantity) setErrorQuantity(null);
-              }}
-              placeholder="0"
-              className="font-mono text-base pr-12"
-            />
-            <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-mono text-zinc-500 pointer-events-none">
-              {item.unit}
-            </span>
-          </div>
+          <FormLabel htmlFor="edit-quantity" required>
+            Точна кількість ({item.unit})
+          </FormLabel>
+          <Input
+            id="edit-quantity"
+            pill
+            type="number"
+            step="any"
+            min="0"
+            value={quantity}
+            error={errorQuantity || undefined}
+            onChange={(e) => {
+              setQuantity(e.target.value);
+              if (errorQuantity) setErrorQuantity(null);
+              if (submitError) setSubmitError(null);
+            }}
+            placeholder="0"
+            suffix={item.unit}
+            className="font-mono text-base"
+          />
           {parseFloat(quantity) === 0 && (
-            <p className="text-[11px] text-amber-400 mt-1">
-              ⚠️ При кількості 0 партія буде автоматично списана та видалена зі складу.
+            <p className="text-[11px] text-[#EAB34B] pt-0.5">
+              При кількості 0 партія буде автоматично списана та видалена зі складу.
             </p>
           )}
-          {errorQuantity && <FormError message={errorQuantity} />}
+          <FormError message={errorQuantity} />
         </FormField>
 
         {/* Expiration Date */}
         <FormField>
-          <FormLabel required>Термін придатності (Expires At)</FormLabel>
-          <div className="relative mt-1">
-            <Input
-              type="date"
-              value={expiresAt}
-              error={errorExpiresAt || undefined}
-              onChange={(e) => {
-                setExpiresAt(e.target.value);
-                if (errorExpiresAt) setErrorExpiresAt(null);
-              }}
-              prefixIcon={<Calendar className="h-4 w-4 text-zinc-400" />}
-              className="font-mono text-sm"
-            />
-          </div>
-          <div className="flex items-center gap-1.5 mt-2 overflow-x-auto">
-            <span className="text-[11px] text-zinc-500">Додати:</span>
+          <FormLabel htmlFor="edit-expires-at" required>
+            Термін придатності
+          </FormLabel>
+          <Input
+            id="edit-expires-at"
+            pill
+            type="date"
+            value={expiresAt}
+            error={errorExpiresAt || undefined}
+            onChange={(e) => {
+              setExpiresAt(e.target.value);
+              if (errorExpiresAt) setErrorExpiresAt(null);
+              if (submitError) setSubmitError(null);
+            }}
+            prefixIcon={<Calendar className="h-4 w-4 text-[#7E8B84]" />}
+            className="font-mono text-sm [color-scheme:dark]"
+          />
+          <div className="flex flex-wrap items-center gap-2 pt-1.5">
+            <span className="text-[11px] text-[#7E8B84]">Зсунути:</span>
             {[
               { label: '+1 д', days: 1 },
               { label: '+3 д', days: 3 },
               { label: '+7 д', days: 7 },
               { label: '+30 д', days: 30 },
             ].map((preset) => (
-              <button
-                type="button"
+              <FilterChip
                 key={preset.label}
                 onClick={() => handleAddDays(preset.days)}
-                className="px-2 py-0.5 text-[10px] font-mono rounded bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-white hover:border-zinc-700 transition-colors"
+                className="h-8 px-3 text-xs font-mono"
               >
                 {preset.label}
-              </button>
+              </FilterChip>
             ))}
           </div>
-          {errorExpiresAt && <FormError message={errorExpiresAt} />}
+          <FormError message={errorExpiresAt} />
         </FormField>
+
+        {submitError && (
+          <div
+            role="alert"
+            className="text-xs px-3.5 py-2.5 rounded-2xl border bg-[#E85D5D]/[0.10] border-[#E85D5D]/25 text-[#F3A2A2] flex items-center gap-2"
+          >
+            <AlertCircle className="h-4 w-4 text-[#E85D5D] shrink-0" />
+            <span>{submitError}</span>
+          </div>
+        )}
+
+        {/* Single Full-Width Lime-Mint Primary CTA */}
+        <div className="pt-2">
+          <Button
+            variant="primary"
+            size="pill-lg"
+            type="submit"
+            loading={isSubmitting}
+            icon={<Check className="h-4 w-4" />}
+            className="w-full"
+          >
+            {isSubmitting ? 'Збереження...' : 'Зберегти зміни'}
+          </Button>
+        </div>
       </form>
     </Modal>
   );

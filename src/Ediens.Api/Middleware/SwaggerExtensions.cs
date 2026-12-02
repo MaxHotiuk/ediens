@@ -71,7 +71,10 @@ public class EdiensHeaderOperationFilter : IOperationFilter
         operation.Parameters ??= new List<OpenApiParameter>();
 
         var httpMethod = context.ApiDescription.HttpMethod?.ToUpperInvariant();
-        if (httpMethod is "POST" or "PUT" or "PATCH")
+        var relativePath = context.ApiDescription.RelativePath ?? string.Empty;
+        var isAuthRoute = relativePath.StartsWith("api/v1/auth", StringComparison.OrdinalIgnoreCase);
+
+        if (!isAuthRoute && httpMethod is "POST" or "PUT" or "PATCH" or "DELETE")
         {
             operation.Parameters.Add(new OpenApiParameter
             {

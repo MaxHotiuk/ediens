@@ -1,0 +1,21 @@
+{
+  "id": "W2-2B",
+  "wave": 2,
+  "title": "Inventory, Products & Shopping List Logic Fixes",
+  "status": "DONE",
+  "branch": "feat/ediens-overhaul",
+  "dependencies": [],
+  "owned_files": [
+    "src/Ediens.Api/Features/Inventory/**",
+    "src/Ediens.Api/Features/Products/**",
+    "src/Ediens.Api/Features/ShoppingList/**"
+  ],
+  "read_only_files": [
+    ".agents/reports/wave1-backend-audit.md",
+    ".agents/reports/wave1-fe-be-sync.md",
+    "src/Ediens.Api/Common/**",
+    "src/Ediens.Api/Features/Common/**",
+    "src/Ediens.Api/Entities/**",
+    "src/Ediens.Api/Data/**"
+  ]
+}

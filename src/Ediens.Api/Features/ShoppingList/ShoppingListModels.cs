@@ -25,10 +25,13 @@ public record AddShoppingListItemRequest(
 
 public record ShoppingListItemResponse(
     [property: JsonPropertyName("id")] Guid Id,
+    [property: JsonPropertyName("householdId")] Guid HouseholdId,
     [property: JsonPropertyName("productName")] string ProductName,
     [property: JsonPropertyName("quantity")] decimal Quantity,
     [property: JsonPropertyName("unit")] string Unit,
     [property: JsonPropertyName("isPurchased")] bool IsPurchased,
+    [property: JsonPropertyName("addedByUserId")] Guid? AddedByUserId,
+    [property: JsonPropertyName("addedByName")] string? AddedByName,
     [property: JsonPropertyName("updatedAt")] DateTime UpdatedAt
 );
 

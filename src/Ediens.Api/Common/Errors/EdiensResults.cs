@@ -63,8 +63,10 @@ public static class EdiensResults
         Dictionary<string, string[]>? errors = null,
         List<InvalidParamItem>? invalidParams = null)
     {
-        var ext = new Dictionary<string, object?>();
-        if (errors != null) ext["errors"] = errors;
+        var ext = new Dictionary<string, object?>
+        {
+            ["errors"] = errors ?? new Dictionary<string, string[]>()
+        };
         if (invalidParams != null) ext["invalidParams"] = invalidParams;
 
         return ProblemDetails(
@@ -80,7 +82,8 @@ public static class EdiensResults
         string instance,
         string detail = "Authentication token is missing, expired, or invalid.",
         DateTime? tokenExpiredAt = null,
-        bool canRefresh = true)
+        bool canRefresh = true,
+        string errorCode = ErrorCodes.UnauthorizedAccess)
     {
         var ext = new Dictionary<string, object?>
         {
@@ -91,11 +94,18 @@ public static class EdiensResults
             ext["tokenExpiredAt"] = tokenExpiredAt.Value.ToString("O");
         }
 
+        var title = errorCode switch
+        {
+            ErrorCodes.TokenReuseDetected => "Refresh token reuse detected.",
+            ErrorCodes.InvalidCredentials => "Invalid email or password.",
+            _ => "Authentication token is missing, expired, or invalid."
+        };
+
         return ProblemDetails(
             StatusCodes.Status401Unauthorized,
-            "Authentication token is missing, expired, or invalid.",
+            title,
             detail,
-            ErrorCodes.UnauthorizedAccess,
+            errorCode,
             instance,
             ext);
     }
@@ -104,17 +114,68 @@ public static class EdiensResults
         string instance,
         string detail,
         Guid? householdId = null,
-        string? requiredRole = null)
+        string? requiredRole = null,
+        string? currentMembershipStatus = null,
+        string errorCode = ErrorCodes.HouseholdAccessDenied)
     {
-        var ext = new Dictionary<string, object?>();
+        var resolvedRole = string.IsNullOrWhiteSpace(requiredRole) ? "Member" : requiredRole;
+        var resolvedStatus = !string.IsNullOrWhiteSpace(currentMembershipStatus)
+            ? currentMembershipStatus
+            : (string.Equals(resolvedRole, "Owner", StringComparison.OrdinalIgnoreCase)
+                ? "INSUFFICIENT_ROLE"
+                : "NOT_A_MEMBER");
+
+        var ext = new Dictionary<string, object?>
+        {
+            ["requiredRole"] = resolvedRole,
+            ["currentMembershipStatus"] = resolvedStatus
+        };
         if (householdId.HasValue) ext["householdId"] = householdId.Value.ToString();
-        if (!string.IsNullOrEmpty(requiredRole)) ext["requiredRole"] = requiredRole;
+
+        var title = errorCode == ErrorCodes.ForbiddenAction
+            ? "Forbidden action."
+            : "Access to household resources denied.";
 
         return ProblemDetails(
             StatusCodes.Status403Forbidden,
-            "Access to household resources denied.",
+            title,
             detail,
-            ErrorCodes.HouseholdAccessDenied,
+            errorCode,
+            instance,
+            ext);
+    }
+
+    public static IResult ForbiddenAction(
+        string instance,
+        string detail,
+        Guid? householdId = null,
+        string? requiredRole = "Owner",
+        string? currentMembershipStatus = "INSUFFICIENT_ROLE")
+    {
+        return Forbidden(
+            instance,
+            detail,
+            householdId,
+            requiredRole,
+            currentMembershipStatus,
+            ErrorCodes.ForbiddenAction);
+    }
+
+    public static IResult IdempotencyPayloadMismatch(
+        string instance,
+        string idempotencyKey)
+    {
+        var ext = new Dictionary<string, object?>
+        {
+            ["idempotencyKey"] = idempotencyKey,
+            ["state"] = "COMPLETED_WITH_DIFFERENT_PAYLOAD"
+        };
+
+        return ProblemDetails(
+            StatusCodes.Status422UnprocessableEntity,
+            "Idempotency-Key reused with a different request payload.",
+            $"Idempotency-Key '{idempotencyKey}' was already used with a different request payload.",
+            ErrorCodes.CompletedWithDifferentPayload,
             instance,
             ext);
     }

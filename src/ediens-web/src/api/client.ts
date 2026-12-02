@@ -1,42 +1,46 @@
 /**
  * ēdiens Type-Safe HTTP API Client
  * Built on Axios with W3C Distributed Tracing, ETag OCC, Idempotency-Key,
- * and RFC 9457 error interception.
+ * in-memory JWT Bearer auth with single-flight 401 refresh, and RFC 9457 error interception.
  */
 
 import axios, { AxiosInstance, AxiosRequestConfig, InternalAxiosRequestConfig } from 'axios';
-import { handleApiError, EdiensApiError } from './errorHandler';
+import {
+  handleApiError,
+  parseProblemDetails,
+  errorBus,
+  EdiensApiError,
+} from './errorHandler';
 export { EdiensApiError };
 import {
-  InventoryItem,
+  AuthMeResponse,
+  AuthResponse,
   CreateInventoryItemRequest,
-  UpdateInventoryItemQuantityRequest,
-  NutritionTargets,
-  MacroProgress,
-  Recipe,
-  ShoppingListItem,
-  MealLog,
-  StorageLocation,
-  FreshnessStatus,
-  ProductCatalogItem,
+  CreateMealLogRequest,
   CreateProductRequest,
+  FreshnessStatus,
+  HouseholdMember,
+  HouseholdSummary,
+  InventoryItem,
+  LoginRequest,
+  MacroProgress,
+  MealLog,
+  MealLogResponse,
+  NutritionTargets,
+  ProblemDetails,
+  ProductBarcodeDetailsResponse,
+  ProductCatalogItem,
+  Recipe,
+  RegisterRequest,
+  ShoppingListItem,
+  StorageLocation,
+  UpdateInventoryItemQuantityRequest,
 } from '../types/api';
 
-export interface HouseholdSummary {
-  id: string;
-  name: string;
-  inviteCode: string;
-  role: string;
-  membersCount: number;
-  createdAt: string;
-  updatedAt: string;
-}
+export type { HouseholdSummary, HouseholdMember };
 
-export interface HouseholdMember {
-  userId: string;
-  email: string;
-  role: string;
-  joinedAt: string;
+interface RetryableRequestConfig extends InternalAxiosRequestConfig {
+  _retry?: boolean;
 }
 
 // Generates RFC 4122 v4 UUID for Idempotency-Key & traceparent using crypto.randomUUID()
@@ -60,22 +64,29 @@ function generateTraceparent(): string {
   return `00-${traceId}-${spanId}-01`;
 }
 
+function isAuthEndpointUrl(url?: string): boolean {
+  if (!url) return false;
+  return url.startsWith('/auth/') || url.includes('/api/v1/auth/');
+}
+
 // Environment or default base API URL
 const BASE_URL = import.meta.env.VITE_API_URL || '/api/v1';
-export let DEFAULT_HOUSEHOLD_ID =
-  import.meta.env.VITE_DEFAULT_HOUSEHOLD_ID || '0192e2b0-8812-7001-9011-aa9988776655';
+
+// In-memory active household ID (populated from AuthContext)
+let activeHouseholdId = '';
 
 export function getActiveHouseholdId(): string {
-  return DEFAULT_HOUSEHOLD_ID;
+  return activeHouseholdId;
 }
 
 export function setActiveHouseholdId(id: string): void {
-  DEFAULT_HOUSEHOLD_ID = id;
+  activeHouseholdId = id;
 }
 
 export const axiosInstance: AxiosInstance = axios.create({
   baseURL: BASE_URL,
   timeout: 10000,
+  withCredentials: true,
   headers: {
     'Content-Type': 'application/json',
     Accept: 'application/json, application/problem+json',
@@ -84,6 +95,7 @@ export const axiosInstance: AxiosInstance = axios.create({
 
 // In-memory Auth Token holder (no browser storage persistence)
 let activeAuthToken: string | null = null;
+let refreshInFlight: Promise<AuthResponse> | null = null;
 
 export function setAuthToken(token: string | null): void {
   activeAuthToken = token;
@@ -91,6 +103,21 @@ export function setAuthToken(token: string | null): void {
 
 export function getAuthToken(): string | null {
   return activeAuthToken;
+}
+
+function performRefresh(): Promise<AuthResponse> {
+  if (!refreshInFlight) {
+    refreshInFlight = axiosInstance
+      .post<AuthResponse>('/auth/refresh', {})
+      .then((res) => {
+        setAuthToken(res.data.accessToken);
+        return res.data;
+      })
+      .finally(() => {
+        refreshInFlight = null;
+      });
+  }
+  return refreshInFlight;
 }
 
 // Request Interceptor: Attach Auth Token, W3C TraceContext, and Idempotency-Key
@@ -106,9 +133,10 @@ axiosInstance.interceptors.request.use(
       config.headers.set('traceparent', generateTraceparent());
     }
 
-    // Attach Idempotency-Key for mutating HTTP methods using crypto.randomUUID()
+    // Attach Idempotency-Key for mutating HTTP methods (never on /auth/* routes)
     const method = config.method?.toUpperCase();
     if (
+      !isAuthEndpointUrl(config.url) &&
       (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') &&
       !config.headers.has('Idempotency-Key') &&
       !config.headers.has('idempotency-key')
@@ -121,10 +149,9 @@ axiosInstance.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
-// Response Interceptor: Route all errors through RFC 9457 Error Handler & extract ETag
+// Response Interceptor: Extract ETag, handle single-flight 401 refresh, and route errors via RFC 9457 handler
 axiosInstance.interceptors.response.use(
   (response) => {
-    // If response contains an ETag, attach it to response data for Optimistic Concurrency Control
     const etag =
       response.headers['etag'] ||
       response.headers['ETag'] ||
@@ -137,7 +164,31 @@ axiosInstance.interceptors.response.use(
     }
     return response;
   },
-  (error) => {
+  async (error) => {
+    const originalConfig = error?.config as RetryableRequestConfig | undefined;
+    const status = error?.response?.status as number | undefined;
+
+    if (
+      status === 401 &&
+      originalConfig &&
+      !originalConfig._retry &&
+      !isAuthEndpointUrl(originalConfig.url)
+    ) {
+      originalConfig._retry = true;
+      try {
+        const refreshed = await performRefresh();
+        originalConfig.headers.set('Authorization', `Bearer ${refreshed.accessToken}`);
+        return axiosInstance(originalConfig);
+      } catch (refreshError) {
+        setAuthToken(null);
+        const problem = parseProblemDetails(refreshError);
+        errorBus.emit<ProblemDetails>('session-expired', problem);
+        const apiError =
+          refreshError instanceof EdiensApiError ? refreshError : handleApiError(refreshError);
+        return Promise.reject(apiError);
+      }
+    }
+
     const apiError = handleApiError(error);
     return Promise.reject(apiError);
   }
@@ -154,12 +205,10 @@ export interface CookRecipeRequestPayload {
 }
 
 export interface CookRecipeResponsePayload {
-  success: boolean;
   recipeId: string;
   mealLogId: string;
   servingsCooked: number;
-  mealType?: string;
-  message?: string;
+  mealType: string;
   deductedBatches: Array<{
     batchId: string;
     productName: string;
@@ -173,7 +222,6 @@ export interface CookRecipeResponsePayload {
     fat: number;
     carbs: number;
   };
-  consumedIngredients?: Array<{ productName: string; quantity: number; unit: string }>;
 }
 
 export interface ShoppingListClientChangePayload {
@@ -236,11 +284,74 @@ export interface UpdateInventoryItemRequest {
 // Type-Safe API Modules
 // ============================================================================
 
+function resolveHouseholdId(householdId?: string): string {
+  return householdId || activeHouseholdId;
+}
+
+function buildShoppingSyncPayload(
+  request:
+    | {
+        lastSyncTimestamp?: string;
+        clientChanges?: ShoppingListClientChangePayload[];
+      }
+    | ShoppingListItem[]
+): ShoppingListSyncRequestPayload {
+  if (Array.isArray(request)) {
+    return {
+      lastSyncTimestamp: new Date(0).toISOString(),
+      clientChanges: request.map((item) => ({
+        id: item.id,
+        productName: item.productName,
+        quantity: item.quantity,
+        unit: item.unit,
+        isPurchased: item.isPurchased,
+        clientUpdatedAt: item.updatedAt || new Date().toISOString(),
+      })),
+    };
+  }
+  return {
+    lastSyncTimestamp: request.lastSyncTimestamp || new Date(0).toISOString(),
+    clientChanges: request.clientChanges || [],
+  };
+}
+
 export const ediensApi = {
   /**
    * Raw Axios client instance for custom queries
    */
   client: axiosInstance,
+
+  /**
+   * Authentication & Session Management (/api/v1/auth/*)
+   */
+  auth: {
+    async register(payload: RegisterRequest): Promise<AuthResponse> {
+      const res = await axiosInstance.post<AuthResponse>('/auth/register', payload);
+      return res.data;
+    },
+
+    async login(payload: LoginRequest): Promise<AuthResponse> {
+      const res = await axiosInstance.post<AuthResponse>('/auth/login', payload);
+      return res.data;
+    },
+
+    async refresh(): Promise<AuthResponse> {
+      return performRefresh();
+    },
+
+    async logout(): Promise<void> {
+      await axiosInstance.post('/auth/logout', {});
+    },
+
+    async logoutAll(): Promise<void> {
+      await axiosInstance.post('/auth/logout-all', {});
+    },
+
+    async me(): Promise<AuthMeResponse> {
+      const res = await axiosInstance.get<AuthMeResponse>('/auth/me');
+      return res.data;
+    },
+  },
 
   /**
    * Inventory Module (FEFO, Batches, Optimistic Concurrency Control)
@@ -250,18 +361,16 @@ export const ediensApi = {
       householdId?: string;
       location?: StorageLocation;
       status?: FreshnessStatus | string;
-      sortBy?: 'expiresAt' | 'createdAt' | 'quantity';
     }): Promise<InventoryItem[]> {
       const queryParams = {
-        householdId: params?.householdId || DEFAULT_HOUSEHOLD_ID,
         ...params,
+        householdId: resolveHouseholdId(params?.householdId),
       };
-      const res = await axiosInstance.get<{ items: InventoryItem[]; totalCount?: number; householdId?: string } | InventoryItem[]>(
-        '/inventory/items',
-        { params: queryParams }
-      );
-      if (res.data && typeof res.data === 'object' && 'items' in res.data && Array.isArray((res.data as any).items)) {
-        return (res.data as any).items;
+      const res = await axiosInstance.get<
+        { items: InventoryItem[]; totalCount?: number; householdId?: string } | InventoryItem[]
+      >('/inventory/items', { params: queryParams });
+      if (res.data && typeof res.data === 'object' && 'items' in res.data && Array.isArray(res.data.items)) {
+        return res.data.items;
       }
       if (Array.isArray(res.data)) {
         return res.data;
@@ -277,7 +386,7 @@ export const ediensApi = {
     async addItem(item: CreateInventoryItemRequest): Promise<InventoryItem> {
       const payload = {
         ...item,
-        householdId: item.householdId || DEFAULT_HOUSEHOLD_ID,
+        householdId: resolveHouseholdId(item.householdId),
       };
       const res = await axiosInstance.post<InventoryItem>('/inventory/items', payload);
       return res.data;
@@ -309,9 +418,9 @@ export const ediensApi = {
       return res.data;
     },
 
-    async deleteItem(id: string, reason?: string): Promise<void> {
+    async deleteItem(id: string, reason = 'MANUAL'): Promise<void> {
       await axiosInstance.delete(`/inventory/items/${id}`, {
-        params: reason ? { reason } : undefined,
+        params: { reason },
       });
     },
   },
@@ -320,10 +429,8 @@ export const ediensApi = {
    * Nutrition and Macronutrient Tracking Module
    */
   nutrition: {
-    async getTargets(userId?: string): Promise<NutritionTargets> {
-      const res = await axiosInstance.get<NutritionTargets>('/nutrition/targets', {
-        params: userId ? { userId } : undefined,
-      });
+    async getTargets(): Promise<NutritionTargets> {
+      const res = await axiosInstance.get<NutritionTargets>('/nutrition/targets');
       return res.data;
     },
 
@@ -332,9 +439,9 @@ export const ediensApi = {
       return res.data;
     },
 
-    async getProgress(userId?: string, date?: string): Promise<MacroProgress> {
+    async getProgress(date?: string): Promise<MacroProgress> {
       const res = await axiosInstance.get<MacroProgress>('/nutrition/progress', {
-        params: { userId, date },
+        params: date ? { date } : undefined,
       });
       return res.data;
     },
@@ -344,39 +451,22 @@ export const ediensApi = {
    * Meal Logging Module (with Idempotency-Key)
    */
   meals: {
-    async logMeal(
-      meal:
-        | {
-            mealType: string;
-            items: Array<{
-              productId?: string;
-              productName: string;
-              quantity: number;
-              unit: string;
-              calories?: number;
-              protein?: number;
-              fat?: number;
-              carbs?: number;
-            }>;
-            calories?: number;
-            protein?: number;
-            fat?: number;
-            carbs?: number;
-          }
-        | Omit<MealLog, 'id' | 'loggedAt'>,
-      idempotencyKey?: string
-    ): Promise<MealLog> {
+    async logMeal(meal: CreateMealLogRequest, idempotencyKey?: string): Promise<MealLogResponse> {
       const key = idempotencyKey || generateUuid();
-      const res = await axiosInstance.post<MealLog>('/meals/log', meal, {
+      const payload: CreateMealLogRequest & { loggedAt: string } = {
+        ...meal,
+        loggedAt: meal.loggedAt || new Date().toISOString(),
+      };
+      const res = await axiosInstance.post<MealLogResponse>('/meals/log', payload, {
         headers: { 'Idempotency-Key': key },
       });
       return res.data;
     },
 
-    async getMeals(params?: { userId?: string; date?: string }): Promise<MealLog[]> {
+    async getMeals(params?: { date?: string }): Promise<MealLog[]> {
       const res = await axiosInstance.get<{ meals: MealLog[] } | MealLog[]>('/meals', { params });
-      if (res.data && typeof res.data === 'object' && 'meals' in res.data && Array.isArray((res.data as any).meals)) {
-        return (res.data as any).meals;
+      if (res.data && typeof res.data === 'object' && 'meals' in res.data && Array.isArray(res.data.meals)) {
+        return res.data.meals;
       }
       if (Array.isArray(res.data)) {
         return res.data;
@@ -400,15 +490,21 @@ export const ediensApi = {
       limit?: number;
     }): Promise<Recipe[]> {
       const queryParams = {
-        householdId: params?.householdId || DEFAULT_HOUSEHOLD_ID,
+        householdId: resolveHouseholdId(params?.householdId),
         maxPrepTimeMinutes: params?.maxPrepTimeMinutes ?? params?.maxPrepMinutes,
         limit: params?.limit,
       };
-      const res = await axiosInstance.get<{ recommendations: Recipe[] } | Recipe[]>('/recipes/recommendations', {
-        params: queryParams,
-      });
-      if (res.data && typeof res.data === 'object' && 'recommendations' in res.data && Array.isArray((res.data as any).recommendations)) {
-        return (res.data as any).recommendations;
+      const res = await axiosInstance.get<{ recommendations: Recipe[] } | Recipe[]>(
+        '/recipes/recommendations',
+        { params: queryParams }
+      );
+      if (
+        res.data &&
+        typeof res.data === 'object' &&
+        'recommendations' in res.data &&
+        Array.isArray(res.data.recommendations)
+      ) {
+        return res.data.recommendations;
       }
       if (Array.isArray(res.data)) {
         return res.data;
@@ -435,17 +531,18 @@ export const ediensApi = {
         mealType?: string;
       };
       const payload: CookRecipeRequestPayload = {
-        householdId: reqObj.householdId || DEFAULT_HOUSEHOLD_ID,
+        householdId: resolveHouseholdId(reqObj.householdId),
         servings: reqObj.servings ?? 1,
         mealType: reqObj.mealType || 'Dinner',
       };
-      const res = await axiosInstance.post<CookRecipeResponsePayload>(`/recipes/${recipeId}/cook`, payload, {
-        headers: { 'Idempotency-Key': key },
-      });
+      const res = await axiosInstance.post<CookRecipeResponsePayload>(
+        `/recipes/${recipeId}/cook`,
+        payload,
+        { headers: { 'Idempotency-Key': key } }
+      );
       return {
         ...res.data,
-        mealType: res.data.mealType || payload.mealType,
-        success: res.data.success ?? true,
+        mealType: res.data.mealType || payload.mealType || 'Dinner',
       };
     },
   },
@@ -457,12 +554,13 @@ export const ediensApi = {
     async search(query: string, limit = 10): Promise<ProductCatalogItem[]> {
       if (!query || !query.trim()) return [];
       const clean = query.trim();
-      const res = await axiosInstance.get('/products/search', {
-        params: { q: clean, query: clean, limit },
-      });
+      const res = await axiosInstance.get<ProductCatalogItem[] | { products?: ProductCatalogItem[] }>(
+        '/products/search',
+        { params: { query: clean, limit } }
+      );
       if (Array.isArray(res.data)) return res.data;
-      if (res.data && typeof res.data === 'object' && Array.isArray((res.data as any).products)) {
-        return (res.data as any).products;
+      if (res.data && typeof res.data === 'object' && Array.isArray(res.data.products)) {
+        return res.data.products;
       }
       return [];
     },
@@ -472,17 +570,8 @@ export const ediensApi = {
       return res.data;
     },
 
-    async getByBarcode(barcode: string): Promise<{
-      id: string;
-      name: string;
-      barcode: string;
-      brand?: string;
-      caloriesPer100g: number;
-      proteinPer100g: number;
-      fatPer100g: number;
-      carbsPer100g: number;
-    }> {
-      const res = await axiosInstance.get(`/products/barcode/${barcode}`);
+    async getByBarcode(barcode: string): Promise<ProductBarcodeDetailsResponse> {
+      const res = await axiosInstance.get<ProductBarcodeDetailsResponse>(`/products/barcode/${barcode}`);
       return res.data;
     },
   },
@@ -492,17 +581,47 @@ export const ediensApi = {
    */
   shoppingList: {
     async getItems(householdId?: string): Promise<ShoppingListItem[]> {
-      const id = householdId || DEFAULT_HOUSEHOLD_ID;
-      const res = await axiosInstance.get<{ items: ShoppingListItem[]; householdId?: string; serverTimestamp?: string } | ShoppingListItem[]>(
-        `/households/${id}/shopping-list`
-      );
-      if (res.data && typeof res.data === 'object' && 'items' in res.data && Array.isArray((res.data as any).items)) {
-        return (res.data as any).items;
+      const id = resolveHouseholdId(householdId);
+      const res = await axiosInstance.get<
+        { items: ShoppingListItem[]; householdId?: string; serverTimestamp?: string } | ShoppingListItem[]
+      >(`/households/${id}/shopping-list`);
+      if (res.data && typeof res.data === 'object' && 'items' in res.data && Array.isArray(res.data.items)) {
+        return res.data.items;
       }
       if (Array.isArray(res.data)) {
         return res.data;
       }
       return [];
+    },
+
+    async syncWithMeta(
+      householdId: string,
+      request:
+        | {
+            lastSyncTimestamp?: string;
+            clientChanges?: ShoppingListClientChangePayload[];
+          }
+        | ShoppingListItem[]
+    ): Promise<ShoppingListSyncResponsePayload> {
+      const id = resolveHouseholdId(householdId);
+      const payload = buildShoppingSyncPayload(request);
+      const res = await axiosInstance.post<ShoppingListSyncResponsePayload | ShoppingListItem[]>(
+        `/households/${id}/shopping-list/sync`,
+        payload
+      );
+
+      if (Array.isArray(res.data)) {
+        return {
+          householdId: id,
+          serverTimestamp: new Date().toISOString(),
+          items: res.data,
+        };
+      }
+      return {
+        householdId: res.data?.householdId || id,
+        serverTimestamp: res.data?.serverTimestamp || new Date().toISOString(),
+        items: Array.isArray(res.data?.items) ? res.data.items : [],
+      };
     },
 
     async sync(
@@ -514,45 +633,17 @@ export const ediensApi = {
           }
         | ShoppingListItem[]
     ): Promise<ShoppingListItem[]> {
-      const id = householdId || DEFAULT_HOUSEHOLD_ID;
-      const payload: ShoppingListSyncRequestPayload = Array.isArray(request)
-        ? {
-            lastSyncTimestamp: new Date(0).toISOString(),
-            clientChanges: request.map((item) => ({
-              id: item.id,
-              productName: item.productName,
-              quantity: item.quantity,
-              unit: item.unit,
-              isPurchased: item.isPurchased,
-              clientUpdatedAt: item.updatedAt || new Date().toISOString(),
-            })),
-          }
-        : {
-            lastSyncTimestamp: request.lastSyncTimestamp || new Date(0).toISOString(),
-            clientChanges: request.clientChanges || [],
-          };
-
-      const res = await axiosInstance.post<ShoppingListSyncResponsePayload | ShoppingListItem[]>(
-        `/households/${id}/shopping-list/sync`,
-        payload
-      );
-
-      if (res.data && typeof res.data === 'object' && 'items' in res.data && Array.isArray((res.data as any).items)) {
-        return (res.data as any).items;
-      }
-      if (Array.isArray(res.data)) {
-        return res.data;
-      }
-      return [];
+      const result = await this.syncWithMeta(householdId, request);
+      return result.items;
     },
 
     async deleteItem(householdId: string, itemId: string): Promise<void> {
-      const id = householdId || DEFAULT_HOUSEHOLD_ID;
+      const id = resolveHouseholdId(householdId);
       await axiosInstance.delete(`/households/${id}/shopping-list/items/${itemId}`);
     },
 
     async clearPurchased(householdId: string): Promise<void> {
-      const id = householdId || DEFAULT_HOUSEHOLD_ID;
+      const id = resolveHouseholdId(householdId);
       await axiosInstance.delete(`/households/${id}/shopping-list/purchased`);
     },
 
@@ -560,7 +651,7 @@ export const ediensApi = {
       householdId: string,
       request?: TransferShoppingListRequestPayload
     ): Promise<TransferShoppingListResponsePayload> {
-      const id = householdId || DEFAULT_HOUSEHOLD_ID;
+      const id = resolveHouseholdId(householdId);
       const res = await axiosInstance.post<TransferShoppingListResponsePayload>(
         `/households/${id}/shopping-list/transfer-to-inventory`,
         request || {}
@@ -570,27 +661,75 @@ export const ediensApi = {
   },
 
   /**
-   * Households Module
+   * Households & RBAC Management Module
    */
   households: {
-    async getHouseholds(): Promise<HouseholdSummary[]> {
+    async list(): Promise<HouseholdSummary[]> {
       const res = await axiosInstance.get<HouseholdSummary[]>('/households');
       return res.data;
     },
 
-    async getHouseholdById(id: string): Promise<HouseholdSummary> {
+    async get(id: string): Promise<HouseholdSummary> {
       const res = await axiosInstance.get<HouseholdSummary>(`/households/${id}`);
       return res.data;
     },
 
-    async joinHousehold(inviteCode: string): Promise<HouseholdSummary> {
+    async create(name: string): Promise<HouseholdSummary> {
+      const res = await axiosInstance.post<HouseholdSummary>('/households', { name });
+      return res.data;
+    },
+
+    async update(id: string, name: string): Promise<HouseholdSummary> {
+      const res = await axiosInstance.patch<HouseholdSummary>(`/households/${id}`, { name });
+      return res.data;
+    },
+
+    async remove(id: string): Promise<void> {
+      await axiosInstance.delete(`/households/${id}`);
+    },
+
+    async join(inviteCode: string): Promise<HouseholdSummary> {
       const res = await axiosInstance.post<HouseholdSummary>('/households/join', { inviteCode });
+      return res.data;
+    },
+
+    async regenerateInviteCode(id: string): Promise<HouseholdSummary> {
+      const res = await axiosInstance.post<HouseholdSummary>(`/households/${id}/invite-code/regenerate`, {});
       return res.data;
     },
 
     async getMembers(householdId: string): Promise<HouseholdMember[]> {
       const res = await axiosInstance.get<HouseholdMember[]>(`/households/${householdId}/members`);
       return res.data;
+    },
+
+    async updateMemberRole(
+      householdId: string,
+      memberUserId: string,
+      role: string
+    ): Promise<HouseholdMember> {
+      const res = await axiosInstance.patch<HouseholdMember>(
+        `/households/${householdId}/members/${memberUserId}`,
+        { role }
+      );
+      return res.data;
+    },
+
+    async removeMember(householdId: string, memberUserId: string): Promise<void> {
+      await axiosInstance.delete(`/households/${householdId}/members/${memberUserId}`);
+    },
+
+    // Legacy aliases preserved for existing callers
+    async getHouseholds(): Promise<HouseholdSummary[]> {
+      return this.list();
+    },
+
+    async getHouseholdById(id: string): Promise<HouseholdSummary> {
+      return this.get(id);
+    },
+
+    async joinHousehold(inviteCode: string): Promise<HouseholdSummary> {
+      return this.join(inviteCode);
     },
   },
 };

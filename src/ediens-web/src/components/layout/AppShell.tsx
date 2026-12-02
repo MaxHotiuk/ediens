@@ -1,0 +1,312 @@
+import React, { useState } from 'react';
+import {
+  Activity,
+  Home,
+  LogOut,
+  Plus,
+  Refrigerator,
+  ShoppingCart,
+} from 'lucide-react';
+import { QuickActionSheet, QuickActionType } from './QuickActionSheet';
+
+export type AppTab = 'home' | 'inventory' | 'macros' | 'shopping';
+
+export interface AppShellProps {
+  activeTab: AppTab;
+  onSelectTab: (tab: AppTab) => void;
+  onQuickAction?: (action: QuickActionType) => void;
+  userEmail?: string | null;
+  userDisplayName?: string | null;
+  householdSlot?: React.ReactNode;
+  onLogout?: () => void;
+  topBanner?: React.ReactNode;
+  hideChrome?: boolean;
+  children: React.ReactNode;
+}
+
+interface NavDestination {
+  id: AppTab;
+  label: string;
+  shortLabel: string;
+  icon: React.ComponentType<{ className?: string }>;
+}
+
+const NAV_DESTINATIONS: NavDestination[] = [
+  { id: 'home', label: 'Головна', shortLabel: 'Головна', icon: Home },
+  { id: 'inventory', label: 'Запаси', shortLabel: 'Запаси', icon: Refrigerator },
+  { id: 'macros', label: 'Макроси', shortLabel: 'Макроси', icon: Activity },
+  { id: 'shopping', label: 'Покупки', shortLabel: 'Покупки', icon: ShoppingCart },
+];
+
+function getUserInitials(displayName?: string | null, email?: string | null): string {
+  const source = (displayName || email || 'Ē').trim();
+  if (!source) return 'Ē';
+  const parts = source.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  }
+  return source.slice(0, 2).toUpperCase();
+}
+
+export function AppShell({
+  activeTab,
+  onSelectTab,
+  onQuickAction,
+  userEmail,
+  userDisplayName,
+  householdSlot,
+  onLogout,
+  topBanner,
+  hideChrome = false,
+  children,
+}: AppShellProps) {
+  const [isQuickSheetOpen, setIsQuickSheetOpen] = useState(false);
+
+  const userLabel = userDisplayName || userEmail || 'Користувач';
+  const userInitials = getUserInitials(userDisplayName, userEmail);
+
+  const handleSelectQuickAction = (action: QuickActionType) => {
+    onQuickAction?.(action);
+  };
+
+  const renderDockButton = (item: NavDestination) => {
+    const Icon = item.icon;
+    const isActive = activeTab === item.id;
+
+    return (
+      <button
+        key={item.id}
+        type="button"
+        onClick={() => onSelectTab(item.id)}
+        aria-current={isActive ? 'page' : undefined}
+        className={`flex flex-col items-center justify-center gap-1 py-1.5 rounded-full transition-colors ${
+          isActive
+            ? 'text-botanical-mist'
+            : 'text-botanical-sage hover:text-botanical-mist'
+        }`}
+      >
+        <div
+          className={`flex items-center justify-center h-7 w-10 rounded-full transition-colors ${
+            isActive ? 'bg-botanical-lime/15 text-botanical-lime' : ''
+          }`}
+        >
+          <Icon className="h-[18px] w-[18px]" />
+        </div>
+        <span className="text-[10px] font-medium leading-none tracking-tight">
+          {item.shortLabel}
+        </span>
+      </button>
+    );
+  };
+
+  return (
+    <div className="min-h-screen bg-obsidian-canvas text-botanical-mist obsidian-ambient-glow flex flex-col">
+      {/* Optional Top Alert Banner (e.g. RateLimitBanner) */}
+      {topBanner && <div className="sticky top-0 z-50">{topBanner}</div>}
+
+      {/* Desktop Left Floating Rail (lg+) */}
+      <aside
+        aria-label="Основна навігація"
+        className="hidden lg:flex lg:flex-col lg:fixed lg:inset-y-4 lg:left-4 lg:w-56 z-30 rounded-card obsidian-glass p-3.5 justify-between"
+      >
+        <div className="space-y-5">
+          {/* Brand Header */}
+          <button
+            type="button"
+            onClick={() => onSelectTab('home')}
+            className="w-full flex items-center gap-3 px-2 py-1.5 rounded-2xl hover:bg-white/[0.03] transition-colors text-left focus:outline-none"
+          >
+            <div className="h-9 w-9 rounded-2xl bg-obsidian-elevated border border-white/[0.08] flex items-center justify-center font-bold font-mono text-base text-botanical-lime shadow-sm shrink-0">
+              ē
+            </div>
+            <div className="min-w-0">
+              <div className="font-bold text-base tracking-tight text-botanical-mist leading-none">
+                ēdiens
+              </div>
+              <div className="text-[10px] font-semibold uppercase tracking-widest text-botanical-sage mt-1">
+                KITCHEN HUB
+              </div>
+            </div>
+          </button>
+
+          {/* Primary Lime-Mint Quick Action Button */}
+          <button
+            type="button"
+            onClick={() => setIsQuickSheetOpen(true)}
+            className="w-full btn-botanical-primary rounded-full py-2.5 px-4 text-sm flex items-center justify-center gap-2"
+          >
+            <Plus className="h-4 w-4 stroke-[2.5]" />
+            <span>Швидка дія</span>
+          </button>
+
+          {/* Navigation Destinations */}
+          <nav className="space-y-1">
+            {NAV_DESTINATIONS.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onSelectTab(item.id)}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-full text-sm font-medium transition-all ${
+                    isActive
+                      ? 'bg-obsidian-elevated text-botanical-mist border border-white/[0.08] shadow-sm'
+                      : 'text-botanical-sage hover:text-botanical-mist hover:bg-white/[0.03] border border-transparent'
+                  }`}
+                >
+                  <Icon
+                    className={`h-4 w-4 shrink-0 ${
+                      isActive ? 'text-botanical-lime' : 'text-botanical-sage'
+                    }`}
+                  />
+                  <span className="truncate">{item.label}</span>
+                  {isActive && (
+                    <span className="ml-auto h-1.5 w-1.5 rounded-full bg-botanical-lime" />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        {/* Bottom User / Logout Pill */}
+        {(userEmail || userDisplayName || onLogout) && (
+          <div className="pt-3 border-t border-white/[0.06] space-y-2">
+            {(userEmail || userDisplayName) && (
+              <div
+                className="flex items-center gap-2.5 px-2.5 py-2 rounded-full bg-obsidian-elevated/80 border border-white/[0.05]"
+                title={userEmail || userLabel}
+              >
+                <div className="h-7 w-7 rounded-full bg-botanical-glow/70 border border-botanical-mint/25 text-botanical-mist text-[11px] font-semibold flex items-center justify-center shrink-0">
+                  {userInitials}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-medium text-botanical-mist truncate">
+                    {userLabel}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {onLogout && (
+              <button
+                type="button"
+                onClick={onLogout}
+                className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-full text-xs font-medium text-botanical-sage hover:text-botanical-mist hover:bg-white/[0.04] border border-transparent hover:border-white/[0.06] transition-colors"
+                title="Вийти з облікового запису"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                <span>Вийти</span>
+              </button>
+            )}
+          </div>
+        )}
+      </aside>
+
+      {/* Content Column */}
+      <div className="flex-1 flex flex-col lg:pl-64 min-w-0">
+        {/* Mobile/Tablet Compact Top Bar (< lg) */}
+        {!hideChrome && (
+          <header className="lg:hidden sticky top-0 z-30 bg-obsidian-canvas/80 backdrop-blur-xl border-b border-white/[0.05]">
+            <div className="px-4 h-14 flex items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => onSelectTab('home')}
+                  aria-label="На головну"
+                  className="h-8 w-8 rounded-full bg-obsidian-elevated border border-white/[0.08] flex items-center justify-center font-bold font-mono text-sm text-botanical-lime shrink-0"
+                >
+                  ē
+                </button>
+                {householdSlot && (
+                  <div className="min-w-0 flex items-center">{householdSlot}</div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {(userEmail || userDisplayName) && (
+                  <div
+                    className="h-8 w-8 rounded-full bg-obsidian-elevated border border-white/[0.08] text-botanical-mist text-[11px] font-semibold flex items-center justify-center"
+                    title={userLabel}
+                  >
+                    {userInitials}
+                  </div>
+                )}
+                {onLogout && (
+                  <button
+                    type="button"
+                    onClick={onLogout}
+                    aria-label="Вийти з облікового запису"
+                    title="Вийти"
+                    className="h-8 w-8 rounded-full bg-obsidian-elevated/80 border border-white/[0.06] text-botanical-sage hover:text-botanical-mist flex items-center justify-center transition-colors"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          </header>
+        )}
+
+        {/* Desktop Compact Top Header Bar (lg+) */}
+        <header className="hidden lg:block w-full">
+          <div className="max-w-5xl mx-auto px-6 pt-5 pb-1 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0">
+              {householdSlot}
+            </div>
+            {(userDisplayName || userEmail) && (
+              <div className="text-xs text-botanical-sage truncate max-w-xs">
+                <span className="uppercase tracking-widest text-[10px] mr-2">КУХНЯ</span>
+                <span className="text-botanical-mist font-medium">{userLabel}</span>
+              </div>
+            )}
+          </div>
+        </header>
+
+        {/* Centered Main Canvas */}
+        <main
+          className={`flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 pt-4 sm:pt-5 ${
+            hideChrome ? 'pb-6 lg:pb-10' : 'pb-28 lg:pb-10'
+          }`}
+        >
+          {children}
+        </main>
+      </div>
+
+      {/* Mobile/Tablet Floating Glass Bottom Dock (< lg) */}
+      {!hideChrome && (
+        <nav
+          aria-label="Нижня навігація"
+          className="lg:hidden fixed bottom-4 left-4 right-4 max-w-md mx-auto rounded-full obsidian-glass px-2 py-1.5 z-40 shadow-[0_14px_40px_rgba(0,0,0,0.7)]"
+        >
+          <div className="grid grid-cols-5 items-center">
+            {NAV_DESTINATIONS.slice(0, 2).map(renderDockButton)}
+
+            {/* Elevated Center Quick Action Button */}
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={() => setIsQuickSheetOpen(true)}
+                aria-label="Швидка дія"
+                className="-mt-5 h-12 w-12 rounded-full btn-botanical-primary flex items-center justify-center shadow-[0_10px_26px_rgba(200,245,96,0.28)] ring-4 ring-[#0A0D0B]"
+              >
+                <Plus className="h-5 w-5 stroke-[2.5]" />
+              </button>
+            </div>
+
+            {NAV_DESTINATIONS.slice(2, 4).map(renderDockButton)}
+          </div>
+        </nav>
+      )}
+
+      {/* Quick Action Modal / Bottom Sheet */}
+      <QuickActionSheet
+        isOpen={isQuickSheetOpen}
+        onClose={() => setIsQuickSheetOpen(false)}
+        onSelectAction={handleSelectQuickAction}
+      />
+    </div>
+  );
+}

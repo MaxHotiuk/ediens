@@ -1,0 +1,20 @@
+{
+  "id": "W5-5B",
+  "wave": 5,
+  "title": "Macro Tracker & Food Logging Redesign",
+  "status": "DONE",
+  "branch": "feat/ediens-overhaul",
+  "dependencies": ["W4-4A", "W4-4B", "W4-4C"],
+  "owned_files": [
+    "src/ediens-web/src/pages/MacroTrackerPage.tsx",
+    "src/ediens-web/src/features/macros/**"
+  ],
+  "read_only_files": [
+    "src/ediens-web/src/components/ui/**",
+    "src/ediens-web/src/components/viz/**",
+    "src/ediens-web/src/api/**",
+    "src/ediens-web/src/types/api.ts",
+    "src/ediens-web/src/lib/**"
+  ]
+}
+

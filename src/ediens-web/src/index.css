@@ -4,38 +4,87 @@
 
 :root {
   color-scheme: dark;
+  --bg-canvas: #0A0D0B;
+  --bg-deep: #0D110F;
+  --bg-card: #141916;
+  --bg-elevated: #181E1B;
+  --accent-lime: #C8F560;
+  --accent-mint: #52D6A8;
+  --text-mist: #F3F6F4;
+  --text-sage: #7E8B84;
+  --hairline: rgba(255, 255, 255, 0.06);
 }
 
 body {
-  background-color: #09090b;
-  color: #f4f4f5;
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  background-color: var(--bg-canvas);
+  color: var(--text-mist);
+  font-family: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
   overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
-/* Custom scrollbars for ElevenLabs aesthetic */
+/* Subtle top radial olive-emerald atmosphere fading cleanly into obsidian */
+.obsidian-ambient-glow {
+  background-color: var(--bg-canvas);
+  background-image:
+    radial-gradient(ellipse 75% 42% at 50% -8%, rgba(44, 74, 56, 0.36) 0%, rgba(13, 17, 15, 0.45) 55%, transparent 100%);
+  background-repeat: no-repeat;
+}
+
+/* Matte moss-charcoal surface with whisper-thin glass hairline */
+.obsidian-surface {
+  background-color: var(--bg-card);
+  border: 1px solid var(--hairline);
+}
+
+/* Translucent obsidian glass for floating docks, headers, and sheets */
+.obsidian-glass,
+.glass-panel {
+  background-color: rgba(20, 25, 22, 0.78);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border: 1px solid var(--hairline);
+}
+
+/* Signature organic lime-to-mint primary CTA */
+.btn-botanical-primary {
+  background: linear-gradient(90deg, var(--accent-lime) 0%, var(--accent-mint) 100%);
+  color: #0A0D0B;
+  font-weight: 600;
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), filter 150ms ease, box-shadow 150ms ease;
+}
+
+.btn-botanical-primary:hover:not(:disabled) {
+  filter: brightness(1.04);
+  box-shadow: 0 8px 24px -6px rgba(200, 245, 96, 0.3);
+}
+
+.btn-botanical-primary:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+/* Crisp aligned numbers for macros, weights, and timers */
+.tabular-nums-clean {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1, "zero" 1;
+}
+
+/* Slim obsidian scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #09090b;
+  background: var(--bg-canvas);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #27272a;
+  background: #262D29;
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #3f3f46;
-}
-
-/* Subtle glassmorphism */
-.glass-panel {
-  background: rgba(24, 24, 27, 0.75);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(39, 39, 42, 0.8);
+  background: #36423B;
 }
