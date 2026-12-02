@@ -182,6 +182,11 @@ export interface RegisterRequest {
   inviteCode?: string | null;
 }
 
+export interface UpdateProfileRequest {
+  email?: string;
+  displayName?: string | null;
+}
+
 // ============================================================================
 // Domain Entities & DTOs
 // ============================================================================

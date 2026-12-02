@@ -364,6 +364,84 @@ public static class AuthEndpoints
         .WithName("GetCurrentUser")
         .WithSummary("Отримати профіль поточного користувача та список його домогосподарств");
 
+        // 7. PATCH /api/v1/auth/me
+        group.MapPatch("/me", async (
+            UpdateProfileRequest? request,
+            HttpContext context,
+            EdiensDbContext db,
+            CancellationToken ct) =>
+        {
+            var validationErrors = ValidateUpdateProfileRequest(request);
+            if (validationErrors.Count > 0)
+            {
+                return EdiensResults.ValidationProblem(context.Request.Path, errors: validationErrors);
+            }
+
+            var userId = UserContext.GetCurrentUserId(context);
+            var user = await db.Users
+                .FirstOrDefaultAsync(u => u.Id == userId, ct);
+
+            if (user == null)
+            {
+                return EdiensResults.Unauthorized(
+                    context.Request.Path,
+                    "Authenticated user does not exist.",
+                    canRefresh: false);
+            }
+
+            if (request!.Email != null)
+            {
+                var normalizedEmail = request.Email.Trim().ToLowerInvariant();
+                if (!string.Equals(normalizedEmail, user.Email, StringComparison.Ordinal))
+                {
+                    var emailTaken = await db.Users.AnyAsync(
+                        u => u.Email == normalizedEmail && u.Id != user.Id,
+                        ct);
+
+                    if (emailTaken)
+                    {
+                        return EdiensResults.ProblemDetails(
+                            StatusCodes.Status409Conflict,
+                            "Email already registered.",
+                            "An account with this email address already exists.",
+                            ErrorCodes.EmailAlreadyExists,
+                            context.Request.Path);
+                    }
+
+                    user.Email = normalizedEmail;
+                }
+            }
+
+            if (request.DisplayName != null)
+            {
+                user.DisplayName = string.IsNullOrWhiteSpace(request.DisplayName)
+                    ? null
+                    : request.DisplayName.Trim();
+            }
+
+            user.UpdatedAt = DateTime.UtcNow;
+
+            try
+            {
+                await db.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateException)
+            {
+                return EdiensResults.ProblemDetails(
+                    StatusCodes.Status409Conflict,
+                    "Email already registered.",
+                    "An account with this email address already exists.",
+                    ErrorCodes.EmailAlreadyExists,
+                    context.Request.Path);
+            }
+
+            return Results.Ok(new AuthUserDto(user.Id, user.Email, user.DisplayName));
+        })
+        .RequireAuthorization()
+        .RequireRateLimiting(RateLimiterExtensions.SlidingPolicyName)
+        .WithName("UpdateCurrentUser")
+        .WithSummary("Оновити персональні дані поточного користувача");
+
         return endpoints;
     }
 
@@ -484,6 +562,32 @@ public static class AuthEndpoints
         if (string.IsNullOrEmpty(request.Password))
         {
             errors["password"] = new[] { "Password is required." };
+        }
+
+        return errors;
+    }
+
+    private static Dictionary<string, string[]> ValidateUpdateProfileRequest(UpdateProfileRequest? request)
+    {
+        var errors = new Dictionary<string, string[]>();
+        if (request == null)
+        {
+            errors["request"] = new[] { "Request body is required." };
+            return errors;
+        }
+
+        if (request.Email != null)
+        {
+            var trimmedEmail = request.Email.Trim();
+            if (string.IsNullOrWhiteSpace(trimmedEmail) || !IsValidEmail(trimmedEmail))
+            {
+                errors["email"] = new[] { "A valid email address (max 255 characters) is required." };
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.DisplayName) && request.DisplayName.Trim().Length > 100)
+        {
+            errors["displayName"] = new[] { "Display name cannot exceed 100 characters." };
         }
 
         return errors;

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   ArrowUpRight,
@@ -6,6 +6,7 @@ import {
   ChevronUp,
   Home,
   LogOut,
+  Pencil,
   Plus,
   Refrigerator,
   ShoppingCart,
@@ -28,6 +29,7 @@ export interface AppShellProps {
   userEmail?: string | null;
   userDisplayName?: string | null;
   householdSlot?: React.ReactNode;
+  onEditProfile?: () => void;
   onLogout?: () => void;
   topBanner?: React.ReactNode;
   hideChrome?: boolean;
@@ -74,12 +76,16 @@ export function AppShell({
   userEmail,
   userDisplayName,
   householdSlot,
+  onEditProfile,
   onLogout,
   topBanner,
   hideChrome = false,
   children,
 }: AppShellProps) {
   const [isQuickSheetOpen, setIsQuickSheetOpen] = useState(false);
+  const [accountMenuLocation, setAccountMenuLocation] = useState<'sidebar' | 'mobile' | null>(null);
+  const sidebarAccountRef = useRef<HTMLDivElement>(null);
+  const mobileAccountRef = useRef<HTMLDivElement>(null);
   const [arcMode, setArcMode] = useState<'remaining' | 'consumed'>('remaining');
   const [fetchedMacroProgress, setFetchedMacroProgress] = useState<MacroProgress | null>(null);
   const [isMobileMacrosExpanded, setIsMobileMacrosExpanded] = useState<boolean>(() => {
@@ -153,6 +159,82 @@ export function AppShell({
 
   const userLabel = userDisplayName || userEmail || 'Користувач';
   const userInitials = getUserInitials(userDisplayName, userEmail);
+
+  useEffect(() => {
+    if (!accountMenuLocation) return;
+
+    const handleClickOutside = (event: MouseEvent) => {
+      const target = event.target as Node;
+      const insideSidebar = sidebarAccountRef.current?.contains(target);
+      const insideMobile = mobileAccountRef.current?.contains(target);
+      if (!insideSidebar && !insideMobile) {
+        setAccountMenuLocation(null);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setAccountMenuLocation(null);
+      }
+    };
+
+    document.addEventListener('mousedown', handleClickOutside);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [accountMenuLocation]);
+
+  const renderAccountMenu = (placement: 'up' | 'down') => (
+    <div
+      role="menu"
+      aria-label="Меню облікового запису"
+      className={cn(
+        'absolute z-50 rounded-2xl border border-white/[0.08] bg-[#141916]/95 backdrop-blur-2xl shadow-[0_18px_48px_-12px_rgba(0,0,0,0.85)] p-1.5 animate-fade-in',
+        placement === 'up' ? 'bottom-full mb-2 left-0 right-0' : 'top-full mt-2 right-0 w-60'
+      )}
+    >
+      <div className="px-3 py-2 border-b border-white/[0.06] mb-1">
+        <div className="text-xs font-semibold text-botanical-mist truncate">
+          {userDisplayName || 'Обліковий запис'}
+        </div>
+        {userEmail && (
+          <div className="text-[11px] text-botanical-sage truncate">{userEmail}</div>
+        )}
+      </div>
+
+      {onEditProfile && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            setAccountMenuLocation(null);
+            onEditProfile();
+          }}
+          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-botanical-mist hover:bg-white/[0.06] transition-colors text-left"
+        >
+          <Pencil className="h-3.5 w-3.5 text-botanical-mint shrink-0" />
+          <span>Редагувати дані</span>
+        </button>
+      )}
+
+      {onLogout && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            setAccountMenuLocation(null);
+            onLogout();
+          }}
+          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[#F3A2A2] hover:bg-[#E85D5D]/15 transition-colors text-left"
+        >
+          <LogOut className="h-3.5 w-3.5 shrink-0" />
+          <span>Вийти</span>
+        </button>
+      )}
+    </div>
+  );
 
   const handleSelectQuickAction = (action: QuickActionType) => {
     onQuickAction?.(action);
@@ -331,36 +413,41 @@ export function AppShell({
           )}
         </div>
 
-        {/* Bottom User / Logout Pill */}
-        {(userEmail || userDisplayName || onLogout) && (
-          <div className="pt-3 border-t border-white/[0.06] space-y-2 shrink-0">
-            {(userEmail || userDisplayName) && (
-              <div
-                className="flex items-center gap-2.5 px-2.5 py-2 rounded-full bg-obsidian-elevated/80 border border-white/[0.05]"
-                title={userEmail || userLabel}
-              >
-                <div className="h-7 w-7 rounded-full bg-botanical-glow/70 border border-botanical-mint/25 text-botanical-mist text-[11px] font-semibold flex items-center justify-center shrink-0">
-                  {userInitials}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-medium text-botanical-mist truncate">
-                    {userLabel}
-                  </div>
+        {/* Bottom Account Pill */}
+        {(userEmail || userDisplayName || onLogout || onEditProfile) && (
+          <div ref={sidebarAccountRef} className="relative pt-3 border-t border-white/[0.06] shrink-0">
+            {accountMenuLocation === 'sidebar' && renderAccountMenu('up')}
+            <button
+              type="button"
+              onClick={() =>
+                setAccountMenuLocation((prev) => (prev === 'sidebar' ? null : 'sidebar'))
+              }
+              aria-expanded={accountMenuLocation === 'sidebar'}
+              aria-haspopup="menu"
+              aria-label="Меню облікового запису"
+              title={userEmail || userLabel}
+              className={cn(
+                'w-full flex items-center gap-2.5 px-2.5 py-2 rounded-full bg-obsidian-elevated/80 border transition-colors text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-[#52D6A8]/50',
+                accountMenuLocation === 'sidebar'
+                  ? 'border-[#52D6A8]/45 bg-[#181E1B]'
+                  : 'border-white/[0.05] hover:border-white/[0.12] hover:bg-obsidian-elevated'
+              )}
+            >
+              <div className="h-7 w-7 rounded-full bg-botanical-glow/70 border border-botanical-mint/25 text-botanical-mist text-[11px] font-semibold flex items-center justify-center shrink-0">
+                {userInitials}
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-medium text-botanical-mist truncate">
+                  {userLabel}
                 </div>
               </div>
-            )}
-
-            {onLogout && (
-              <button
-                type="button"
-                onClick={onLogout}
-                className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-full text-xs font-medium text-botanical-sage hover:text-botanical-mist hover:bg-white/[0.04] border border-transparent hover:border-white/[0.06] transition-colors"
-                title="Вийти з облікового запису"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-                <span>Вийти</span>
-              </button>
-            )}
+              <ChevronUp
+                className={cn(
+                  'h-3.5 w-3.5 text-botanical-sage transition-transform shrink-0',
+                  accountMenuLocation === 'sidebar' && 'rotate-180 text-botanical-mist'
+                )}
+              />
+            </button>
           </div>
         )}
       </aside>
@@ -385,27 +472,29 @@ export function AppShell({
                 )}
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
-                {(userEmail || userDisplayName) && (
-                  <div
-                    className="h-8 w-8 rounded-full bg-obsidian-elevated border border-white/[0.08] text-botanical-mist text-[11px] font-semibold flex items-center justify-center"
-                    title={userLabel}
-                  >
-                    {userInitials}
-                  </div>
-                )}
-                {onLogout && (
+              {(userEmail || userDisplayName || onLogout || onEditProfile) && (
+                <div ref={mobileAccountRef} className="relative flex items-center shrink-0">
                   <button
                     type="button"
-                    onClick={onLogout}
-                    aria-label="Вийти з облікового запису"
-                    title="Вийти"
-                    className="h-8 w-8 rounded-full bg-obsidian-elevated/80 border border-white/[0.06] text-botanical-sage hover:text-botanical-mist flex items-center justify-center transition-colors"
+                    onClick={() =>
+                      setAccountMenuLocation((prev) => (prev === 'mobile' ? null : 'mobile'))
+                    }
+                    aria-expanded={accountMenuLocation === 'mobile'}
+                    aria-haspopup="menu"
+                    aria-label="Меню облікового запису"
+                    title={userLabel}
+                    className={cn(
+                      'h-8 w-8 rounded-full bg-obsidian-elevated border text-botanical-mist text-[11px] font-semibold flex items-center justify-center transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#52D6A8]/50',
+                      accountMenuLocation === 'mobile'
+                        ? 'border-[#52D6A8]/50 ring-2 ring-[#52D6A8]/20'
+                        : 'border-white/[0.08] hover:border-white/[0.16]'
+                    )}
                   >
-                    <LogOut className="h-3.5 w-3.5" />
+                    {userInitials}
                   </button>
-                )}
-              </div>
+                  {accountMenuLocation === 'mobile' && renderAccountMenu('down')}
+                </div>
+              )}
             </div>
           </header>
         )}

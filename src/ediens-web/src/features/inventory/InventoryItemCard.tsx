@@ -1,41 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
 import { FreshnessStatus, InventoryItem } from '../../types/api';
-import { Button } from '../../components/ui/Button';
 import { cn } from '../../lib/utils';
 import {
   Minus,
-  Trash2,
-  Check,
   Refrigerator,
   Archive,
   Snowflake,
   Pencil,
-  AlertOctagon,
   MoreHorizontal,
-  X,
   Utensils,
 } from 'lucide-react';
 
 export interface InventoryItemCardProps {
   item: InventoryItem;
   onEat?: (item: InventoryItem) => void;
-  onConsume: (item: InventoryItem, delta: number) => void;
+  onConsume?: (item: InventoryItem, delta: number) => void;
   onDelete: (item: InventoryItem, reason?: string) => void;
   onEdit?: (item: InventoryItem) => void;
   onSpoil?: (item: InventoryItem) => void;
-}
-
-function isFractionalUnit(unit: string, quantity: number): boolean {
-  const normalized = unit.trim().toLowerCase();
-  return normalized === 'kg' || normalized === 'l' || !Number.isInteger(quantity);
-}
-
-function getDefaultConsumeStep(unit: string, quantity: number): number {
-  const normalized = unit.trim().toLowerCase();
-  if (normalized === 'pcs') return Math.min(1, quantity);
-  if (normalized === 'kg' || normalized === 'l') return Math.min(0.5, quantity);
-  if (normalized === 'ml') return Math.min(200, quantity);
-  return Math.min(100, quantity);
 }
 
 function formatUnit(unit: string): string {
@@ -111,19 +93,13 @@ function formatExpiryLabel(
 export function InventoryItemCard({
   item,
   onEat,
-  onConsume,
   onDelete,
   onEdit,
   onSpoil,
 }: InventoryItemCardProps) {
-  const [isConsuming, setIsConsuming] = useState(false);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
-  const [consumeInput, setConsumeInput] = useState<string>(() =>
-    String(getDefaultConsumeStep(item.unit, item.quantity))
-  );
   const menuRef = useRef<HTMLDivElement>(null);
 
-  const allowFractional = isFractionalUnit(item.unit, item.quantity);
   const unitLabel = formatUnit(item.unit);
   const tone = getFreshnessTone(item.freshnessStatus);
   const expiryLabel = formatExpiryLabel(
@@ -131,10 +107,6 @@ export function InventoryItemCard({
     item.freshnessStatus,
     item.daysUntilExpiration
   );
-
-  useEffect(() => {
-    setConsumeInput(String(getDefaultConsumeStep(item.unit, item.quantity)));
-  }, [item.unit, item.quantity]);
 
   useEffect(() => {
     if (!isMenuOpen) return;
@@ -165,18 +137,6 @@ export function InventoryItemCard({
     }
   };
 
-  const parsedConsumeAmount = parseFloat(consumeInput);
-  const isValidConsumeAmount =
-    Number.isFinite(parsedConsumeAmount) &&
-    parsedConsumeAmount > 0 &&
-    parsedConsumeAmount <= item.quantity;
-
-  const handleQuickDeduct = () => {
-    if (!isValidConsumeAmount) return;
-    onConsume(item, -parsedConsumeAmount);
-    setIsConsuming(false);
-  };
-
   const handleSpoilClick = () => {
     setIsMenuOpen(false);
     if (onSpoil) {
@@ -184,11 +144,6 @@ export function InventoryItemCard({
     } else {
       onDelete(item, 'SPOILED');
     }
-  };
-
-  const handleManualDeleteClick = () => {
-    setIsMenuOpen(false);
-    onDelete(item, 'MANUAL');
   };
 
   return (
@@ -229,7 +184,7 @@ export function InventoryItemCard({
           </div>
         </div>
 
-        {/* Right: Eat Action + Quick-Deduct Trigger + Overflow Menu */}
+        {/* Right: Icon-Only Eat Action + Overflow Menu */}
         <div className="flex shrink-0 items-center gap-1.5">
           {onEat && (
             <button
@@ -237,29 +192,12 @@ export function InventoryItemCard({
               onClick={() => onEat(item)}
               disabled={item.quantity <= 0}
               aria-label={`Зʼїсти ${item.productName}`}
-              title={`Зʼїсти ${item.productName}`}
-              className="inline-flex h-11 sm:h-9 items-center justify-center gap-1.5 rounded-full border border-[#C8F560]/30 bg-[#C8F560]/10 px-3 text-xs font-medium text-[#C8F560] transition-colors hover:bg-[#C8F560]/20 hover:border-[#C8F560]/50 active:scale-[0.98] disabled:opacity-40 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#52D6A8]/50"
+              title="Зʼїсти"
+              className="inline-flex h-11 w-11 sm:h-9 sm:w-9 items-center justify-center rounded-full border border-[#C8F560]/30 bg-[#C8F560]/10 text-[#C8F560] transition-colors hover:bg-[#C8F560]/20 hover:border-[#C8F560]/50 active:scale-[0.98] disabled:opacity-40 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#52D6A8]/50"
             >
               <Utensils className="h-3.5 w-3.5 shrink-0" />
-              <span>Зʼїсти</span>
             </button>
           )}
-
-          <button
-            type="button"
-            onClick={() => setIsConsuming((prev) => !prev)}
-            aria-expanded={isConsuming}
-            aria-label={`Швидко списати ${item.productName}`}
-            title="Швидко списати"
-            className={cn(
-              'inline-flex h-11 w-11 sm:h-9 sm:w-9 items-center justify-center rounded-full border text-xs font-medium transition-colors active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#52D6A8]/50',
-              isConsuming
-                ? 'border-[#C8F560]/45 bg-[#C8F560]/15 text-[#C8F560]'
-                : 'border-white/[0.08] bg-[#181E1B] text-[#D7DFDA] hover:border-[#C8F560]/40 hover:text-[#C8F560]'
-            )}
-          >
-            <Minus className="h-3.5 w-3.5 shrink-0" />
-          </button>
 
           <div className="relative" ref={menuRef}>
             <button
@@ -293,75 +231,14 @@ export function InventoryItemCard({
                   onClick={handleSpoilClick}
                   className="w-full flex items-center gap-2.5 px-3 min-h-[44px] sm:min-h-[36px] rounded-xl text-xs font-medium text-[#EAB34B] hover:bg-[#EAB34B]/10 transition-colors text-left"
                 >
-                  <AlertOctagon className="h-3.5 w-3.5 text-[#EAB34B]" />
-                  <span>Зіпсовано</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleManualDeleteClick}
-                  className="w-full flex items-center gap-2.5 px-3 min-h-[44px] sm:min-h-[36px] rounded-xl text-xs font-medium text-[#E85D5D] hover:bg-[#E85D5D]/10 transition-colors text-left"
-                >
-                  <Trash2 className="h-3.5 w-3.5 text-[#E85D5D]" />
-                  <span>Видалити</span>
+                  <Minus className="h-3.5 w-3.5 text-[#EAB34B]" />
+                  <span>Списати</span>
                 </button>
               </div>
             )}
           </div>
         </div>
       </div>
-
-      {/* Inline Touch-Friendly Quick-Deduct Drawer */}
-      {isConsuming && (
-        <div className="mt-3 pt-3 border-t border-white/[0.06] flex flex-wrap items-center gap-2 animate-fade-in">
-          <label className="sr-only" htmlFor={`consume-${item.id}`}>
-            Списати кількість
-          </label>
-          <div className="relative flex-1 min-w-[120px] flex items-center">
-            <input
-              id={`consume-${item.id}`}
-              type="number"
-              min={allowFractional ? '0.01' : '1'}
-              max={item.quantity}
-              step={allowFractional ? 'any' : '1'}
-              value={consumeInput}
-              onChange={(e) => setConsumeInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  handleQuickDeduct();
-                } else if (e.key === 'Escape') {
-                  setIsConsuming(false);
-                }
-              }}
-              className="w-full h-11 sm:h-9 rounded-full bg-[#111613] border border-white/[0.08] pl-4 pr-11 text-sm font-mono text-[#F3F6F4] outline-none focus:border-[#52D6A8]/50 focus:ring-2 focus:ring-[#52D6A8]/15"
-            />
-            <span className="absolute right-3.5 text-xs font-mono text-[#7E8B84] pointer-events-none">
-              {unitLabel}
-            </span>
-          </div>
-
-          <Button
-            variant="primary"
-            size="sm"
-            icon={<Check className="h-3.5 w-3.5" />}
-            className="h-11 sm:h-9 px-4"
-            onClick={handleQuickDeduct}
-            disabled={!isValidConsumeAmount}
-          >
-            Списати
-          </Button>
-
-          <button
-            type="button"
-            onClick={() => setIsConsuming(false)}
-            aria-label="Скасувати"
-            className="flex h-11 w-11 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-full border border-white/[0.08] bg-[#181E1B] text-[#8D9B93] hover:text-[#F3F6F4] hover:border-white/[0.14] transition-colors"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      )}
     </div>
   );
 }

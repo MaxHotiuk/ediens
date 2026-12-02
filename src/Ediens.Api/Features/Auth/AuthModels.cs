@@ -32,3 +32,8 @@ public record AuthMeResponse(
     [property: JsonPropertyName("user")] AuthUserDto User,
     [property: JsonPropertyName("households")] List<HouseholdSummaryResponse> Households
 );
+
+public record UpdateProfileRequest(
+    [property: JsonPropertyName("email")] string? Email = null,
+    [property: JsonPropertyName("displayName")] string? DisplayName = null
+);
