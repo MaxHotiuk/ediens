@@ -37,12 +37,15 @@ import {
   ProblemDetails,
   ProductBarcodeDetailsResponse,
   ProductCatalogItem,
+  ProductListResponse,
+  ProductSortBy,
   Recipe,
   RegisterRequest,
   ShoppingListItem,
   StorageLocation,
   UpdateInventoryItemQuantityRequest,
   UpdatePreparedDishRequest,
+  UpdateProductRequest,
   UpdateProfileRequest,
 } from '../types/api';
 
@@ -651,6 +654,30 @@ export const ediensApi = {
    * Products & Barcode Lookup
    */
   products: {
+    async list(params?: {
+      query?: string;
+      sort?: ProductSortBy;
+      limit?: number;
+      offset?: number;
+    }): Promise<ProductListResponse> {
+      const res = await axiosInstance.get<ProductListResponse | ProductCatalogItem[]>(
+        '/products',
+        { params }
+      );
+      if (Array.isArray(res.data)) {
+        return { totalCount: res.data.length, items: res.data };
+      }
+      return {
+        totalCount: res.data?.totalCount ?? res.data?.items?.length ?? 0,
+        items: Array.isArray(res.data?.items) ? res.data.items : [],
+      };
+    },
+
+    async getById(id: string): Promise<ProductCatalogItem> {
+      const res = await axiosInstance.get<ProductCatalogItem>(`/products/${id}`);
+      return res.data;
+    },
+
     async search(query: string, limit = 10): Promise<ProductCatalogItem[]> {
       if (!query || !query.trim()) return [];
       const clean = query.trim();
@@ -667,6 +694,11 @@ export const ediensApi = {
 
     async create(payload: CreateProductRequest): Promise<ProductCatalogItem> {
       const res = await axiosInstance.post<ProductCatalogItem>('/products', payload);
+      return res.data;
+    },
+
+    async update(id: string, payload: UpdateProductRequest): Promise<ProductCatalogItem> {
+      const res = await axiosInstance.put<ProductCatalogItem>(`/products/${id}`, payload);
       return res.data;
     },
 

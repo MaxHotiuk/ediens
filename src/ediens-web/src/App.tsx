@@ -22,6 +22,7 @@ import { HomePage } from './pages/HomePage';
 import { InventoryPage } from './pages/InventoryPage';
 import { MacroTrackerPage } from './pages/MacroTrackerPage';
 import { ShoppingListPage } from './pages/ShoppingListPage';
+import { ProductsPage } from './pages/ProductsPage';
 import { RecipeDetailPage } from './pages/RecipeDetailPage';
 import { PreparedDishDetailPage } from './pages/PreparedDishDetailPage';
 
@@ -49,7 +50,8 @@ function parseHashRoute(
     normalized === 'home' ||
     normalized === 'inventory' ||
     normalized === 'macros' ||
-    normalized === 'shopping'
+    normalized === 'shopping' ||
+    normalized === 'products'
   ) {
     return { tab: normalized, recipeId: null, preparedDishId: null };
   }
@@ -430,6 +432,8 @@ function AuthenticatedWorkspace() {
         {activeTab === 'shopping' && (
           <ShoppingListPage key={activeHouseholdId} onShowToast={showToast} />
         )}
+
+        {activeTab === 'products' && <ProductsPage onShowToast={showToast} />}
       </LayoutShell>
 
       <HouseholdModal

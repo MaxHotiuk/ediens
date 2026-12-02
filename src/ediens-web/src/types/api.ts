@@ -215,6 +215,12 @@ export interface CreateInventoryItemRequest {
   unit: MeasurementUnit;
   expiresAt: string;
   openedAt?: string | null;
+  caloriesPer100g?: number;
+  proteinPer100g?: number;
+  fatPer100g?: number;
+  carbsPer100g?: number;
+  barcode?: string | null;
+  brand?: string | null;
 }
 
 export interface UpdateInventoryItemQuantityRequest {
@@ -256,6 +262,8 @@ export interface MacroProgress {
   percentages: MacroPercentages;
 }
 
+export type ProductSortBy = 'name' | 'newest' | 'calories_desc' | 'calories_asc' | 'protein_desc';
+
 export interface ProductCatalogItem {
   id: string;
   name: string;
@@ -265,6 +273,12 @@ export interface ProductCatalogItem {
   proteinPer100g: number;
   fatPer100g: number;
   carbsPer100g: number;
+  updatedAt?: string | null;
+}
+
+export interface ProductListResponse {
+  totalCount: number;
+  items: ProductCatalogItem[];
 }
 
 export interface CreateProductRequest {
@@ -273,8 +287,18 @@ export interface CreateProductRequest {
   proteinPer100g: number;
   fatPer100g: number;
   carbsPer100g: number;
-  barcode?: string;
-  brand?: string;
+  barcode?: string | null;
+  brand?: string | null;
+}
+
+export interface UpdateProductRequest {
+  name: string;
+  caloriesPer100g: number;
+  proteinPer100g: number;
+  fatPer100g: number;
+  carbsPer100g: number;
+  barcode?: string | null;
+  brand?: string | null;
 }
 
 export interface ProductBarcodeDetailsResponse {
