@@ -214,6 +214,87 @@ public class AuthSecurityTests : IClassFixture<EdiensTestApplication>
         Assert.True(rateLimited, "Expected 429 Too Many Requests after exceeding auth-login rate limit.");
     }
 
+    [Fact]
+    public async Task UpdateMe_UpdatesDisplayNameAndEmail_AndPersists()
+    {
+        var client = _app.CreateAnonymousClient();
+        var originalEmail = $"profile-{Guid.NewGuid():N}@ediens.app";
+        var registerRes = await client.PostAsJsonAsync("/api/v1/auth/register", new
+        {
+            email = originalEmail,
+            password = "Password123!",
+            displayName = "Original Name"
+        });
+        Assert.Equal(HttpStatusCode.Created, registerRes.StatusCode);
+
+        var registerDoc = JsonDocument.Parse(await registerRes.Content.ReadAsStringAsync());
+        var accessToken = registerDoc.RootElement.GetProperty("accessToken").GetString()!;
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+
+        var updatedEmail = $"updated-{Guid.NewGuid():N}@ediens.app";
+        var patchRes = await client.PatchAsJsonAsync("/api/v1/auth/me", new
+        {
+            email = updatedEmail,
+            displayName = "Updated Name"
+        });
+        Assert.Equal(HttpStatusCode.OK, patchRes.StatusCode);
+
+        var patchDoc = JsonDocument.Parse(await patchRes.Content.ReadAsStringAsync());
+        Assert.Equal(updatedEmail, patchDoc.RootElement.GetProperty("email").GetString());
+        Assert.Equal("Updated Name", patchDoc.RootElement.GetProperty("displayName").GetString());
+
+        var meRes = await client.GetAsync("/api/v1/auth/me");
+        Assert.Equal(HttpStatusCode.OK, meRes.StatusCode);
+        var meDoc = JsonDocument.Parse(await meRes.Content.ReadAsStringAsync());
+        var userEl = meDoc.RootElement.GetProperty("user");
+        Assert.Equal(updatedEmail, userEl.GetProperty("email").GetString());
+        Assert.Equal("Updated Name", userEl.GetProperty("displayName").GetString());
+    }
+
+    [Fact]
+    public async Task UpdateMe_DuplicateEmail_Returns409Conflict()
+    {
+        var client = _app.CreateAnonymousClient();
+        var existingEmail = $"existing-{Guid.NewGuid():N}@ediens.app";
+        var otherEmail = $"other-{Guid.NewGuid():N}@ediens.app";
+
+        var reg1 = await client.PostAsJsonAsync("/api/v1/auth/register", new
+        {
+            email = existingEmail,
+            password = "Password123!"
+        });
+        Assert.Equal(HttpStatusCode.Created, reg1.StatusCode);
+
+        var reg2 = await client.PostAsJsonAsync("/api/v1/auth/register", new
+        {
+            email = otherEmail,
+            password = "Password123!"
+        });
+        Assert.Equal(HttpStatusCode.Created, reg2.StatusCode);
+
+        var reg2Doc = JsonDocument.Parse(await reg2.Content.ReadAsStringAsync());
+        var token2 = reg2Doc.RootElement.GetProperty("accessToken").GetString()!;
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token2);
+
+        var patchRes = await client.PatchAsJsonAsync("/api/v1/auth/me", new
+        {
+            email = existingEmail
+        });
+        Assert.Equal(HttpStatusCode.Conflict, patchRes.StatusCode);
+    }
+
+    [Fact]
+    public async Task UpdateMe_InvalidEmail_Returns400ValidationProblem()
+    {
+        var client = _app.CreateUserClient(DatabaseSeeder.OlegUserId);
+
+        var patchRes = await client.PatchAsJsonAsync("/api/v1/auth/me", new
+        {
+            email = "not-an-email"
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, patchRes.StatusCode);
+    }
+
     private static string ExtractCookiePair(HttpResponseMessage response, string cookieName)
     {
         var setCookie = response.Headers.GetValues("Set-Cookie")

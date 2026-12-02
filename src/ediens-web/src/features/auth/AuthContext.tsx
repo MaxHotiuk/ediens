@@ -11,6 +11,7 @@ import {
   HouseholdSummary,
   LoginRequest,
   RegisterRequest,
+  UpdateProfileRequest,
 } from '../../types/api';
 
 export type AuthStatus = 'loading' | 'authenticated' | 'unauthenticated';
@@ -25,6 +26,7 @@ export interface AuthContextValue {
   refreshHouseholds: () => Promise<HouseholdSummary[]>;
   login: (payload: LoginRequest) => Promise<AuthResponse>;
   register: (payload: RegisterRequest) => Promise<AuthResponse>;
+  updateProfile: (payload: UpdateProfileRequest) => Promise<AuthUser>;
   logout: () => Promise<void>;
 }
 
@@ -125,6 +127,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [applyAuthSession]
   );
 
+  const updateProfile = useCallback(
+    async (payload: UpdateProfileRequest): Promise<AuthUser> => {
+      const updatedUser = await ediensApi.auth.updateProfile(payload);
+      setUser(updatedUser);
+      return updatedUser;
+    },
+    []
+  );
+
   const logout = useCallback(async () => {
     try {
       await ediensApi.auth.logout();
@@ -151,6 +162,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       refreshHouseholds,
       login,
       register,
+      updateProfile,
       logout,
     }),
     [
@@ -163,6 +175,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       refreshHouseholds,
       login,
       register,
+      updateProfile,
       logout,
     ]
   );
