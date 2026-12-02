@@ -18,6 +18,8 @@ import {
   CreateInventoryItemRequest,
   CreateMealLogRequest,
   CreateProductRequest,
+  EatMealRequest,
+  EatMealResponse,
   FreshnessStatus,
   HouseholdMember,
   HouseholdSummary,
@@ -26,7 +28,11 @@ import {
   MacroProgress,
   MealLog,
   MealLogResponse,
+  NutritionHistoryResponse,
   NutritionTargets,
+  PreparedDishDto,
+  PreparedDishListResponse,
+  PrepareRecipeRequest,
   ProblemDetails,
   ProductBarcodeDetailsResponse,
   ProductCatalogItem,
@@ -35,6 +41,7 @@ import {
   ShoppingListItem,
   StorageLocation,
   UpdateInventoryItemQuantityRequest,
+  UpdatePreparedDishRequest,
 } from '../types/api';
 
 export type { HouseholdSummary, HouseholdMember };
@@ -445,6 +452,17 @@ export const ediensApi = {
       });
       return res.data;
     },
+
+    async getHistory(params?: {
+      from?: string;
+      to?: string;
+      householdId?: string;
+    }): Promise<NutritionHistoryResponse> {
+      const res = await axiosInstance.get<NutritionHistoryResponse>('/nutrition/history', {
+        params,
+      });
+      return res.data;
+    },
   },
 
   /**
@@ -463,6 +481,21 @@ export const ediensApi = {
       return res.data;
     },
 
+    async eat(
+      householdId: string | undefined,
+      payload: EatMealRequest,
+      idempotencyKey?: string
+    ): Promise<EatMealResponse> {
+      const id = resolveHouseholdId(householdId);
+      const key = idempotencyKey || generateUuid();
+      const res = await axiosInstance.post<EatMealResponse>(
+        `/households/${id}/meals/eat`,
+        payload,
+        { headers: { 'Idempotency-Key': key } }
+      );
+      return res.data;
+    },
+
     async getMeals(params?: { date?: string }): Promise<MealLog[]> {
       const res = await axiosInstance.get<{ meals: MealLog[] } | MealLog[]>('/meals', { params });
       if (res.data && typeof res.data === 'object' && 'meals' in res.data && Array.isArray(res.data.meals)) {
@@ -476,6 +509,58 @@ export const ediensApi = {
 
     async deleteMeal(id: string): Promise<void> {
       await axiosInstance.delete(`/meals/${id}`);
+    },
+  },
+
+  /**
+   * Prepared Dishes Module ("Готові страви")
+   */
+  preparedDishes: {
+    async list(householdId?: string): Promise<PreparedDishListResponse> {
+      const id = resolveHouseholdId(householdId);
+      const res = await axiosInstance.get<PreparedDishListResponse | PreparedDishDto[]>(
+        `/households/${id}/prepared-dishes`
+      );
+      if (Array.isArray(res.data)) {
+        return { householdId: id, items: res.data };
+      }
+      return {
+        householdId: res.data?.householdId || id,
+        items: Array.isArray(res.data?.items) ? res.data.items : [],
+      };
+    },
+
+    async prepare(
+      householdId: string | undefined,
+      payload: PrepareRecipeRequest,
+      idempotencyKey?: string
+    ): Promise<PreparedDishDto> {
+      const id = resolveHouseholdId(householdId);
+      const key = idempotencyKey || generateUuid();
+      const res = await axiosInstance.post<PreparedDishDto>(
+        `/households/${id}/prepared-dishes`,
+        payload,
+        { headers: { 'Idempotency-Key': key } }
+      );
+      return res.data;
+    },
+
+    async update(
+      householdId: string | undefined,
+      dishId: string,
+      payload: UpdatePreparedDishRequest
+    ): Promise<PreparedDishDto> {
+      const id = resolveHouseholdId(householdId);
+      const res = await axiosInstance.patch<PreparedDishDto>(
+        `/households/${id}/prepared-dishes/${dishId}`,
+        payload
+      );
+      return res.data;
+    },
+
+    async delete(householdId: string | undefined, dishId: string): Promise<void> {
+      const id = resolveHouseholdId(householdId);
+      await axiosInstance.delete(`/households/${id}/prepared-dishes/${dishId}`);
     },
   },
 

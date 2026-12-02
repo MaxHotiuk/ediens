@@ -3,6 +3,7 @@ using Ediens.Api.Common.Errors;
 using Ediens.Api.Data;
 using Ediens.Api.Entities;
 using Ediens.Api.Features.Common;
+using Ediens.Api.Features.Recipes;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -802,10 +803,23 @@ public static class ShoppingListEndpoints
     private static bool IsSupportedShoppingUnit(string unit) =>
         UnitHelper.SupportedShoppingUnits.Contains(unit, StringComparer.OrdinalIgnoreCase);
 
-    internal static async Task SyncFromPlannedInternalAsync(
+    internal static Task SyncFromPlannedInternalAsync(
+        EdiensDbContext db,
+        Guid householdId,
+        CancellationToken ct) =>
+        SyncFromPlannedInternalAsync(db, householdId, userId: null, ct);
+
+    internal static Task SyncFromPlannedInternalAsync(
         EdiensDbContext db,
         Guid householdId,
         Guid userId,
+        CancellationToken ct) =>
+        SyncFromPlannedInternalAsync(db, householdId, (Guid?)userId, ct);
+
+    private static async Task SyncFromPlannedInternalAsync(
+        EdiensDbContext db,
+        Guid householdId,
+        Guid? userId,
         CancellationToken ct)
     {
         var (_, plannedNeeds) = await BuildPlannedNeedsAsync(db, householdId, ct);
@@ -1000,23 +1014,30 @@ public static class ShoppingListEndpoints
             .ToListAsync(ct);
 
         var aggregated = new Dictionary<(string Name, string Unit), PlannedNeedAccumulator>();
+        var tracker = new RecipeEndpoints.InventoryReservationTracker(inventoryItems, now);
 
-        foreach (var planned in plannedRecipes)
+        var chronologicalPlanned = plannedRecipes
+            .OrderBy(p => p.PlannedDate ?? DateTime.MaxValue)
+            .ThenBy(p => p.CreatedAt);
+
+        foreach (var planned in chronologicalPlanned)
         {
             if (planned.Recipe?.Ingredients == null)
                 continue;
 
-            var servings = planned.Servings > 0 ? planned.Servings : 1;
             var recipeTitle = planned.Recipe.Title?.Trim() ?? string.Empty;
+            var resolved = RecipeEndpoints.ResolvePlannedIngredients(planned, tracker);
 
-            foreach (var ing in planned.Recipe.Ingredients)
+            foreach (var item in resolved)
             {
-                var productName = ing.Product?.Name?.Trim() ?? string.Empty;
-                if (string.IsNullOrWhiteSpace(productName) || ing.Quantity <= 0m)
+                tracker.CheckAndReserve(item.ProductId, item.ProductName, item.Unit, item.RequiredQuantity, reserve: true);
+
+                var productName = item.ProductName.Trim();
+                if (string.IsNullOrWhiteSpace(productName) || item.RequiredQuantity <= 0m)
                     continue;
 
-                var rawUnit = string.IsNullOrWhiteSpace(ing.Unit) ? "g" : ing.Unit.Trim();
-                var rawRequired = ing.Quantity * servings;
+                var rawUnit = string.IsNullOrWhiteSpace(item.Unit) ? "g" : item.Unit.Trim();
+                var rawRequired = item.RequiredQuantity;
                 if (!UnitHelper.TryNormalizeToBaseUnit(rawUnit, rawRequired, out var unit, out var required))
                 {
                     unit = rawUnit.ToLowerInvariant();
@@ -1029,7 +1050,7 @@ public static class ShoppingListEndpoints
                 {
                     acc = new PlannedNeedAccumulator
                     {
-                        ProductId = ing.ProductId,
+                        ProductId = item.ProductId,
                         ProductName = productName,
                         Unit = unit,
                         PlannedRequiredQuantity = required
@@ -1038,7 +1059,7 @@ public static class ShoppingListEndpoints
                 }
                 else
                 {
-                    acc.ProductId ??= ing.ProductId;
+                    acc.ProductId ??= item.ProductId;
                     acc.PlannedRequiredQuantity += required;
                 }
 

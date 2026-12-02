@@ -16,4 +16,7 @@ public class RecipeIngredient
     public decimal Quantity { get; set; }
     public string Unit { get; set; } = "g"; // "g", "ml", "pcs"
     public bool IsOptional { get; set; }
+    public string? OptionGroupKey { get; set; }
+    public string? GroupLabel { get; set; }
+    public int SortOrder { get; set; }
 }

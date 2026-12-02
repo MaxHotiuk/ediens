@@ -1,14 +1,23 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CalendarCheck,
+  ChefHat,
   Clock,
   Minus,
   Plus,
-  ShoppingCart,
   UtensilsCrossed,
 } from 'lucide-react';
-import { InsufficientInventoryExtensions, MealType } from '../types/api';
+import {
+  HouseholdMember,
+  InsufficientInventoryExtensions,
+  PlannedRecipeItem,
+} from '../types/api';
+import {
+  EatConfirmPayload,
+  EatTarget,
+  IngredientSelectionResult,
+} from '../types/modals';
 import {
   EdiensApiError,
   ediensApi,
@@ -18,38 +27,42 @@ import {
 import {
   RecipeWithMeta,
   addPlannedRecipe,
-  consumePlannedRecipe,
   deleteRecipe,
   getPlannedRecipes,
   getRecipeById,
   removePlannedRecipe,
   updatePlannedRecipe,
 } from '../api/recipesAndPlanning';
-import { getRecipeMacros, scaleRecipeIngredients } from '../lib/recipeScaling';
+import { getRecipeMacros } from '../lib/recipeScaling';
+import { useAuth } from '../features/auth';
 import { Button } from '../components/ui/Button';
-import { FilterChip } from '../components/ui/Badge';
 import { MiniMacroRingTile } from '../components/viz';
+import { EatModal } from '../features/consumption/EatModal';
 import { MissingIngredientsModal } from '../features/recipes/MissingIngredientsModal';
 import { RecipeFormModal } from '../features/recipes/RecipeFormModal';
 import { ConfirmDeleteModal } from '../features/recipes/ConfirmDeleteModal';
 import { RecipeHero } from '../features/recipes/RecipeHero';
 import { RecipeIngredientsSection } from '../features/recipes/RecipeIngredientsSection';
 import { RecipeStepsCard } from '../features/recipes/RecipeStepsCard';
+import { IngredientSelectionModal } from '../features/recipes/IngredientSelectionModal';
+import {
+  buildChosenIngredientsPayload,
+  buildIngredientBlocks,
+  groupRecipeIngredients,
+  hasConfigurableIngredientBlocks,
+} from '../features/recipes/ingredientBlocks';
 import { cn } from '../lib/utils';
-
-const MEAL_TYPE_OPTIONS: ReadonlyArray<{ value: MealType; label: string }> = [
-  { value: 'Breakfast', label: 'Сніданок' },
-  { value: 'Lunch', label: 'Обід' },
-  { value: 'Dinner', label: 'Вечеря' },
-  { value: 'Snack', label: 'Перекус' },
-];
 
 export interface RecipeDetailPageProps {
   recipeId: string;
   initialRecipe?: RecipeWithMeta | null;
   isPlanned?: boolean;
   onBack: () => void;
-  onShowToast: (title: string, desc: string, variant?: 'info' | 'success' | 'warning' | 'error') => void;
+  onShowToast: (
+    title: string,
+    desc: string,
+    variant?: 'info' | 'success' | 'warning' | 'error'
+  ) => void;
   onRecipeChanged?: () => void;
 }
 
@@ -67,21 +80,27 @@ export function RecipeDetailPage({
   onShowToast,
   onRecipeChanged,
 }: RecipeDetailPageProps) {
+  const { user } = useAuth();
   const [recipe, setRecipe] = useState<RecipeWithMeta | null>(initialRecipe);
   const [isLoading, setIsLoading] = useState<boolean>(!initialRecipe);
   const [error, setError] = useState<string | null>(null);
 
   const [servings, setServings] = useState<number>(1);
-  const [mealType, setMealType] = useState<MealType>('Dinner');
+  const [plannedItem, setPlannedItem] = useState<PlannedRecipeItem | null>(null);
   const [plannedServings, setPlannedServings] = useState<number>(isPlanned ? 1 : 0);
-  const [plannedItemId, setPlannedItemId] = useState<string | null>(null);
-  const [isUpdatingPlanned, setIsUpdatingPlanned] = useState<boolean>(false);
+  const [householdMembers, setHouseholdMembers] = useState<HouseholdMember[]>([]);
+
   const [isPlanBusy, setIsPlanBusy] = useState<boolean>(false);
-  const [isCooking, setIsCooking] = useState<boolean>(false);
-  const [isAddingMissing, setIsAddingMissing] = useState<boolean>(false);
+  const [isEating, setIsEating] = useState<boolean>(false);
+  const [isPreparing, setIsPreparing] = useState<boolean>(false);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
+
   const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState<boolean>(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState<boolean>(false);
+  const [selectionMode, setSelectionMode] = useState<'plan' | 'prepare' | 'eat' | null>(
+    null
+  );
+  const [eatTarget, setEatTarget] = useState<EatTarget | null>(null);
 
   const [missingModalData, setMissingModalData] = useState<{
     recipeTitle: string;
@@ -99,17 +118,20 @@ export function RecipeDetailPage({
     setError(null);
     const hid = getActiveHouseholdId();
     try {
-      const [data, plannedList] = await Promise.all([
+      const [data, plannedList, members] = await Promise.all([
         getRecipeById(recipeId, hid),
         getPlannedRecipes(hid).catch(() => []),
+        hid
+          ? ediensApi.households.getMembers(hid).catch(() => [])
+          : Promise.resolve([]),
       ]);
       setRecipe(data);
-      const match = plannedList.find((p) => p.recipeId === recipeId);
-      setPlannedItemId(match ? match.id : null);
+      const match = plannedList.find((p) => p.recipeId === recipeId) ?? null;
+      setPlannedItem(match);
       setPlannedServings(match ? match.servings : 0);
-      if (match && match.servings > 0) {
-        setServings(match.servings);
-      }
+      setHouseholdMembers(
+        members.filter((m) => m.role === 'Owner' || m.role === 'Member')
+      );
     } catch (err: unknown) {
       const msg =
         err instanceof EdiensApiError
@@ -131,59 +153,33 @@ export function RecipeDetailPage({
     loadRecipe();
   }, [recipeId, initialRecipe, loadRecipe]);
 
-  const handleChangeServings = async (delta: number) => {
-    const nextServings = Math.max(1, Math.min(10, servings + delta));
-    if (nextServings === servings) return;
-    setServings(nextServings);
-
-    if (plannedItemId) {
-      setIsUpdatingPlanned(true);
-      try {
-        await updatePlannedRecipe(
-          plannedItemId,
-          { servings: nextServings },
-          getActiveHouseholdId()
-        );
-        setPlannedServings(nextServings);
-        window.dispatchEvent(new CustomEvent('ediens:planned-updated'));
-        window.dispatchEvent(new CustomEvent('ediens:refresh-data'));
-        onRecipeChanged?.();
-      } catch (err: unknown) {
-        const msg =
-          err instanceof EdiensApiError
-            ? err.problem?.detail || err.message
-            : 'Не вдалося оновити кількість порцій у плані';
-        onShowToast('Помилка', msg, 'error');
-      } finally {
-        setIsUpdatingPlanned(false);
-      }
-    }
+  const handleChangeServings = (delta: number) => {
+    setServings((prev) => Math.max(1, Math.min(10, prev + delta)));
   };
 
-  const handleTogglePlan = async () => {
+  const executeAddToPlan = async (selection?: IngredientSelectionResult) => {
     if (!recipe || isPlanBusy) return;
     const hid = getActiveHouseholdId();
     setIsPlanBusy(true);
     try {
-      if (plannedItemId) {
-        await removePlannedRecipe(plannedItemId, hid);
-        setPlannedItemId(null);
-        setPlannedServings(0);
-        onShowToast(
-          'Прибрано з плану',
-          `Страву «${recipe.title}» видалено з плану меню.`,
-          'info'
-        );
-      } else {
-        const created = await addPlannedRecipe(recipe.id, servings, hid);
-        setPlannedItemId(created.id);
-        setPlannedServings(created.servings ?? servings);
-        onShowToast(
-          'Додано в план',
-          `Страву «${recipe.title}» (${servings} порц.) додано до плану. Бракуючі інгредієнти синхронізовано зі списком покупок.`,
-          'success'
-        );
-      }
+      const chosenIngredients = buildChosenIngredientsPayload(
+        recipe.ingredients || [],
+        selection
+      );
+      const created = await addPlannedRecipe(
+        recipe.id,
+        servings,
+        hid,
+        chosenIngredients ?? null
+      );
+      setPlannedItem(created);
+      setPlannedServings(created.servings ?? servings);
+      setSelectionMode(null);
+      onShowToast(
+        'Додано в план',
+        `Страву «${recipe.title}» (${servings} порц.) додано до плану. Бракуючі інгредієнти синхронізовано зі списком покупок.`,
+        'success'
+      );
       window.dispatchEvent(new CustomEvent('ediens:refresh-data'));
       window.dispatchEvent(new CustomEvent('ediens:planned-updated'));
       onRecipeChanged?.();
@@ -198,54 +194,84 @@ export function RecipeDetailPage({
     }
   };
 
-  const handleCook = async () => {
-    if (!recipe) return;
-    setIsCooking(true);
-    try {
-      const hid = getActiveHouseholdId();
-      const baseMacros = getRecipeMacros(recipe);
-
-      let actualServings = servings;
-      let loggedCalories = Math.round(baseMacros.calories * servings);
-      let loggedProtein = Number((baseMacros.protein * servings).toFixed(1));
-
-      if (plannedItemId) {
-        const result = await consumePlannedRecipe(
-          plannedItemId,
-          { servings, mealType },
-          hid
+  const handleTogglePlan = async () => {
+    if (!recipe || isPlanBusy) return;
+    const hid = getActiveHouseholdId();
+    if (plannedItem) {
+      setIsPlanBusy(true);
+      try {
+        await removePlannedRecipe(plannedItem.id, hid);
+        setPlannedItem(null);
+        setPlannedServings(0);
+        onShowToast(
+          'Прибрано з плану',
+          `Страву «${recipe.title}» видалено з плану меню.`,
+          'info'
         );
-        actualServings = result.servingsConsumed || servings;
-        loggedCalories = result.loggedMacros?.calories ?? loggedCalories;
-        loggedProtein = result.loggedMacros?.protein ?? loggedProtein;
-
-        if (result.remainingPlannedServings <= 0) {
-          setPlannedItemId(null);
-          setPlannedServings(0);
-        } else {
-          setPlannedServings(result.remainingPlannedServings);
-        }
+        window.dispatchEvent(new CustomEvent('ediens:refresh-data'));
         window.dispatchEvent(new CustomEvent('ediens:planned-updated'));
-      } else {
-        const result = await ediensApi.recipes.cookRecipe(recipe.id, {
-          householdId: hid,
-          servings,
-          mealType,
-        });
-        actualServings = result.servingsCooked || servings;
-        loggedCalories = result.loggedMacros?.calories ?? loggedCalories;
-        loggedProtein = result.loggedMacros?.protein ?? loggedProtein;
+        onRecipeChanged?.();
+      } catch (err: unknown) {
+        const msg =
+          err instanceof EdiensApiError
+            ? err.problem?.detail || err.message
+            : 'Не вдалося оновити план меню';
+        onShowToast('Помилка', msg, 'error');
+      } finally {
+        setIsPlanBusy(false);
       }
+      return;
+    }
 
+    if (hasConfigurableIngredientBlocks(recipe.ingredients || [])) {
+      setSelectionMode('plan');
+      return;
+    }
+
+    await executeAddToPlan();
+  };
+
+  const handleOpenEat = () => {
+    if (!recipe) return;
+    if (hasConfigurableIngredientBlocks(recipe.ingredients || [])) {
+      setSelectionMode('eat');
+      return;
+    }
+    setEatTarget({
+      kind: 'recipe',
+      recipe,
+      plannedItem,
+      initialServings: servings,
+    });
+  };
+
+  const executePrepare = async (selection?: IngredientSelectionResult) => {
+    if (!recipe || isPreparing) return;
+    const hid = getActiveHouseholdId();
+    setIsPreparing(true);
+    try {
+      const chosenIngredients = buildChosenIngredientsPayload(
+        recipe.ingredients || [],
+        selection
+      );
+      await ediensApi.preparedDishes.prepare(hid, {
+        recipeId: recipe.id,
+        servings,
+        plannedRecipeId: plannedItem?.id ?? null,
+        chosenIngredients: chosenIngredients ?? null,
+      });
+
+      setSelectionMode(null);
       onShowToast(
-        'Страву приготовано!',
-        `«${recipe.title}» (${actualServings} порц.) спожито: запаси списано, а КБЖВ (+${loggedCalories} ккал, +${loggedProtein}г білка) додано до щоденника.`,
+        'Заготовку створено!',
+        `«${recipe.title}» (${servings} порц.) додано до «Готових страв», а інгредієнти списано.`,
         'success'
       );
 
       window.dispatchEvent(new CustomEvent('ediens:refresh-data'));
       window.dispatchEvent(new CustomEvent('ediens:inventory-updated'));
-      window.dispatchEvent(new CustomEvent('ediens:macros-updated'));
+      window.dispatchEvent(new CustomEvent('ediens:prepared-updated'));
+      window.dispatchEvent(new CustomEvent('ediens:planned-updated'));
       onRecipeChanged?.();
       await loadRecipe();
     } catch (err: unknown) {
@@ -260,11 +286,114 @@ export function RecipeDetailPage({
         const msg =
           err instanceof EdiensApiError
             ? err.problem?.detail || err.message
-            : 'Не вдалося приготувати страву';
+            : 'Не вдалося створити заготовку';
         onShowToast('Помилка', msg, 'error');
       }
     } finally {
-      setIsCooking(false);
+      setIsPreparing(false);
+    }
+  };
+
+  const handlePrepareClick = async () => {
+    if (!recipe || isPreparing) return;
+    if (hasConfigurableIngredientBlocks(recipe.ingredients || [])) {
+      setSelectionMode('prepare');
+      return;
+    }
+    await executePrepare();
+  };
+
+  const handleConfirmEat = async (payload: EatConfirmPayload) => {
+    if (!recipe) return;
+    const hid = getActiveHouseholdId();
+    setIsEating(true);
+    try {
+      const selectedIngredients =
+        payload.target.kind === 'recipe'
+          ? payload.target.selectedIngredients
+          : undefined;
+      const chosenIngredients = buildChosenIngredientsPayload(
+        recipe.ingredients || [],
+        selectedIngredients
+      );
+
+      const response = await ediensApi.meals.eat(hid, {
+        sourceType: 'Recipe',
+        recipeId: recipe.id,
+        mealType: payload.mealType,
+        deductInventory: true,
+        chosenIngredients: chosenIngredients ?? null,
+        consumers: payload.memberPortions,
+      });
+
+      if (
+        payload.target.kind === 'recipe' &&
+        plannedItem &&
+        plannedItem.servings > 0
+      ) {
+        const remaining = Number(
+          (plannedItem.servings - payload.totalAmount).toFixed(2)
+        );
+        try {
+          if (remaining <= 0) {
+            await removePlannedRecipe(plannedItem.id, hid);
+            setPlannedItem(null);
+            setPlannedServings(0);
+          } else {
+            const updated = await updatePlannedRecipe(
+              plannedItem.id,
+              { servings: remaining },
+              hid
+            );
+            setPlannedItem(updated);
+            setPlannedServings(updated.servings ?? remaining);
+          }
+        } catch (syncErr) {
+          console.warn('Failed to sync planned recipe after eating:', syncErr);
+        }
+      }
+
+      const baseMacros = getRecipeMacros(recipe);
+      const totalLoggedCalories =
+        response.createdLogs?.reduce((sum, l) => sum + (l.calories ?? 0), 0) ||
+        Math.round(baseMacros.calories * payload.totalAmount);
+      const totalLoggedProtein =
+        response.createdLogs?.reduce((sum, l) => sum + (l.protein ?? 0), 0) ||
+        Number((baseMacros.protein * payload.totalAmount).toFixed(1));
+
+      setEatTarget(null);
+      onShowToast(
+        'Страву спожито!',
+        `«${recipe.title}» (${payload.totalAmount} порц.) спожито: +${Math.round(
+          totalLoggedCalories
+        )} ккал, +${Number(totalLoggedProtein.toFixed(1))}г білка.`,
+        'success'
+      );
+
+      window.dispatchEvent(new CustomEvent('ediens:refresh-data'));
+      window.dispatchEvent(new CustomEvent('ediens:inventory-updated'));
+      window.dispatchEvent(new CustomEvent('ediens:macros-updated'));
+      window.dispatchEvent(new CustomEvent('ediens:planned-updated'));
+      onRecipeChanged?.();
+      await loadRecipe();
+    } catch (err: unknown) {
+      if (err instanceof EdiensApiError && err.status === 422) {
+        const ext = err.problem?.extensions as Record<string, unknown> | undefined;
+        const missing = (ext?.missingIngredients || []) as InsufficientInventoryExtensions['missingIngredients'];
+        setEatTarget(null);
+        setMissingModalData({
+          recipeTitle: recipe.title,
+          missingIngredients: missing,
+        });
+      } else {
+        const msg =
+          err instanceof EdiensApiError
+            ? err.problem?.detail || err.message
+            : 'Не вдалося залогувати споживання';
+        onShowToast('Помилка', msg, 'error');
+      }
+    } finally {
+      setIsEating(false);
     }
   };
 
@@ -333,6 +462,11 @@ export function RecipeDetailPage({
     }
   };
 
+  const ingredientBlocks = useMemo(
+    () => buildIngredientBlocks(recipe?.ingredients || [], servings),
+    [recipe?.ingredients, servings]
+  );
+
   if (isLoading && !recipe) {
     return (
       <div className="space-y-6 animate-fade-in">
@@ -369,7 +503,7 @@ export function RecipeDetailPage({
     );
   }
 
-  const isRecipePlanned = plannedServings > 0 || Boolean(plannedItemId);
+  const isRecipePlanned = plannedServings > 0 || Boolean(plannedItem);
   const canModifyRecipe = Boolean(recipe.householdId);
 
   const baseMacros = getRecipeMacros(recipe);
@@ -396,44 +530,15 @@ export function RecipeDetailPage({
       ? Math.min(100, Math.max(12, Math.round(((scaledFat * 9) / macroKcalTotal) * 100)))
       : 0;
 
-  const computedIngredients = scaleRecipeIngredients(recipe.ingredients || [], servings);
-  const missingIngredientsList = computedIngredients.filter(
-    (ing) => !ing.isOptional && !ing.hasEnough
-  );
-  const missingCount = missingIngredientsList.length;
+  const groupedIngredients = groupRecipeIngredients(recipe.ingredients || [], servings);
+  const missingCount = groupedIngredients.missingRequiredCount;
   const isAllAvailable = missingCount === 0;
 
-  const handlePrimaryCta = async () => {
-    if (isAllAvailable) {
-      await handleCook();
-      return;
-    }
-
-    setIsAddingMissing(true);
-    try {
-      await handleAddMissingToShoppingList(
-        missingIngredientsList.map((ing) => ({
-          productId: ing.productId,
-          productName: ing.productName,
-          requiredQuantity: ing.requiredQuantity,
-          availableQuantity: ing.availableQuantity,
-          unit: ing.unit,
-          shortfall: ing.shortfall,
-        }))
-      );
-    } finally {
-      setIsAddingMissing(false);
-    }
-  };
-
-  const heroImageUrl = (recipe as { imageUrl?: string | null }).imageUrl ?? null;
-
   return (
-    <div className="mx-auto max-w-4xl pb-28 animate-fade-in">
-      {/* Full-Bleed Botanical Hero */}
+    <div className="mx-auto max-w-4xl pb-28 space-y-6 animate-fade-in">
+      {/* Compact Top Navigation & Action Bar */}
       <RecipeHero
         title={recipe.title}
-        imageUrl={heroImageUrl}
         canModify={canModifyRecipe}
         isPlanned={isRecipePlanned}
         isPlanBusy={isPlanBusy}
@@ -444,39 +549,8 @@ export function RecipeDetailPage({
         onDelete={() => setIsDeleteConfirmOpen(true)}
       />
 
-      {/* 4 Overlapping Frosted Macro Ring Tiles */}
-      <div className="relative z-10 -mt-10 grid grid-cols-4 gap-2.5 px-2 sm:gap-3 sm:px-4">
-        <MiniMacroRingTile
-          label="Ккал"
-          value={scaledCalories}
-          percentage={caloriesPct}
-          accent="calories"
-        />
-        <MiniMacroRingTile
-          label="Білки"
-          value={scaledProtein}
-          unit="г"
-          percentage={proteinPct}
-          accent="protein"
-        />
-        <MiniMacroRingTile
-          label="Вуглеводи"
-          value={scaledCarbs}
-          unit="г"
-          percentage={carbsPct}
-          accent="carbs"
-        />
-        <MiniMacroRingTile
-          label="Жири"
-          value={scaledFat}
-          unit="г"
-          percentage={fatPct}
-          accent="fat"
-        />
-      </div>
-
-      {/* Title, Metadata & Controls */}
-      <section className="mt-6 space-y-5">
+      {/* Title, Metadata Pills & Local Servings Stepper */}
+      <section className="space-y-4">
         <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-2">
             {recipe.prepTimeMinutes > 0 && (
@@ -505,9 +579,9 @@ export function RecipeDetailPage({
             </span>
 
             {isRecipePlanned && (
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-[#C8F560]/30 bg-[#C8F560]/12 px-3 py-1 text-xs font-medium text-[#C8F560]">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-[#C8F560]/30 bg-[#C8F560]/12 px-3 py-1 text-xs font-medium text-[#C8F560] tabular-nums">
                 <CalendarCheck className="h-3.5 w-3.5" />
-                <span>У плані</span>
+                <span>У плані: {plannedServings} порц.</span>
               </span>
             )}
           </div>
@@ -517,13 +591,44 @@ export function RecipeDetailPage({
           </h1>
         </div>
 
-        {/* Servings Stepper & Meal-Type FilterChips */}
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        {/* 4 KBZhV Macro Ring Tiles */}
+        <div className="grid grid-cols-4 gap-2.5 sm:gap-3">
+          <MiniMacroRingTile
+            label="Ккал"
+            value={scaledCalories}
+            percentage={caloriesPct}
+            accent="calories"
+          />
+          <MiniMacroRingTile
+            label="Білки"
+            value={scaledProtein}
+            unit="г"
+            percentage={proteinPct}
+            accent="protein"
+          />
+          <MiniMacroRingTile
+            label="Вуглеводи"
+            value={scaledCarbs}
+            unit="г"
+            percentage={carbsPct}
+            accent="carbs"
+          />
+          <MiniMacroRingTile
+            label="Жири"
+            value={scaledFat}
+            unit="г"
+            percentage={fatPct}
+            accent="fat"
+          />
+        </div>
+
+        {/* Local Eat / Make Servings Stepper (independent from Planned count) */}
+        <div className="flex items-center justify-between gap-3">
           <div className="inline-flex w-fit items-center gap-2 rounded-full border border-white/[0.07] bg-[#141916] p-1.5">
             <button
               type="button"
               onClick={() => handleChangeServings(-1)}
-              disabled={isUpdatingPlanned || servings <= 1}
+              disabled={servings <= 1}
               aria-label="Зменшити порції"
               className="flex h-8 w-8 items-center justify-center rounded-full bg-[#181E1B] text-[#D7DFDA] transition-colors hover:bg-[#222B26] hover:text-[#F3F6F4] disabled:opacity-35"
             >
@@ -535,36 +640,23 @@ export function RecipeDetailPage({
             <button
               type="button"
               onClick={() => handleChangeServings(1)}
-              disabled={isUpdatingPlanned || servings >= 10}
+              disabled={servings >= 10}
               aria-label="Збільшити порції"
               className="flex h-8 w-8 items-center justify-center rounded-full bg-[#181E1B] text-[#D7DFDA] transition-colors hover:bg-[#222B26] hover:text-[#F3F6F4] disabled:opacity-35"
             >
               <Plus className="h-3.5 w-3.5" />
             </button>
           </div>
-
-          <div className="flex items-center gap-2 overflow-x-auto pb-1 sm:pb-0">
-            {MEAL_TYPE_OPTIONS.map((option) => (
-              <FilterChip
-                key={option.value}
-                active={mealType === option.value}
-                onClick={() => setMealType(option.value)}
-              >
-                {option.label}
-              </FilterChip>
-            ))}
-          </div>
         </div>
       </section>
 
-      {/* Ingredients & Preparation Steps */}
-      <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
+      {/* Ingredients (AND / OR / Optional) & Preparation Steps */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="lg:col-span-5">
           <RecipeIngredientsSection
-            ingredients={computedIngredients}
+            ingredients={recipe.ingredients || []}
             servings={servings}
             missingCount={missingCount}
-            onAddMissingItem={handleAddMissingToShoppingList}
           />
         </div>
 
@@ -576,28 +668,77 @@ export function RecipeDetailPage({
         </div>
       </div>
 
-      {/* Sticky Primary CTA Footer */}
-      <div className="sticky bottom-4 z-20 mt-8">
-        <div className="rounded-[28px] border border-white/[0.08] bg-[#0A0D0B]/85 p-2.5 shadow-[0_-12px_40px_rgba(0,0,0,0.65)] backdrop-blur-xl">
+      {/* Sticky Action Bar: Primary "Зʼїсти" + Secondary "Приготувати заготовку" */}
+      <div className="sticky bottom-4 z-20">
+        <div className="flex flex-col gap-2 rounded-[28px] border border-white/[0.08] bg-[#0A0D0B]/90 p-2.5 shadow-[0_-12px_40px_rgba(0,0,0,0.65)] backdrop-blur-xl sm:flex-row">
+          <Button
+            type="button"
+            variant="secondary"
+            size="pill-lg"
+            loading={isPreparing}
+            disabled={isEating}
+            icon={<ChefHat className="h-4 w-4 text-[#52D6A8]" />}
+            onClick={handlePrepareClick}
+            className="w-full sm:flex-1"
+          >
+            Приготувати заготовку
+          </Button>
+
           <Button
             type="button"
             variant="primary"
             size="pill-lg"
-            loading={isAllAvailable ? isCooking : isAddingMissing}
-            icon={
-              isAllAvailable ? (
-                <UtensilsCrossed className="h-4 w-4" />
-              ) : (
-                <ShoppingCart className="h-4 w-4" />
-              )
-            }
-            onClick={handlePrimaryCta}
-            className="w-full"
+            loading={isEating}
+            disabled={isPreparing}
+            icon={<UtensilsCrossed className="h-4 w-4" />}
+            onClick={handleOpenEat}
+            className="w-full sm:flex-1"
           >
-            {isAllAvailable ? 'Приготувати страву' : 'Додати бракуюче в список'}
+            Зʼїсти
           </Button>
         </div>
       </div>
+
+      {/* Ingredient Selection Modal for OR / Optional Blocks */}
+      {selectionMode && (
+        <IngredientSelectionModal
+          isOpen={Boolean(selectionMode)}
+          onClose={() => setSelectionMode(null)}
+          recipeId={recipe.id}
+          recipeTitle={recipe.title}
+          servings={servings}
+          mode={selectionMode}
+          blocks={ingredientBlocks}
+          isSubmitting={isPlanBusy || isPreparing}
+          onConfirm={async (selection) => {
+            if (selectionMode === 'plan') {
+              await executeAddToPlan(selection);
+            } else if (selectionMode === 'prepare') {
+              await executePrepare(selection);
+            } else if (selectionMode === 'eat') {
+              setSelectionMode(null);
+              setEatTarget({
+                kind: 'recipe',
+                recipe,
+                plannedItem,
+                initialServings: servings,
+                selectedIngredients: selection,
+              });
+            }
+          }}
+        />
+      )}
+
+      {/* Unified Eat Modal */}
+      <EatModal
+        isOpen={Boolean(eatTarget)}
+        onClose={() => setEatTarget(null)}
+        target={eatTarget}
+        householdMembers={householdMembers}
+        currentUserId={user?.id}
+        isSubmitting={isEating}
+        onConfirm={handleConfirmEat}
+      />
 
       {/* Missing Ingredients Modal (fallback on 422 race condition) */}
       {missingModalData && (

@@ -5,7 +5,6 @@ import {
   updatePlannedRecipe,
   removePlannedRecipe,
   clearPlannedRecipes,
-  consumePlannedRecipe,
   getRecipes,
   getExpiringRecommendations,
   PlannedRecipeItem,
@@ -13,12 +12,18 @@ import {
 } from '../../api/recipesAndPlanning';
 import { ediensApi, getActiveHouseholdId, EdiensApiError, generateUuid } from '../../api/client';
 import {
+  HouseholdMember,
   InsufficientInventoryExtensions,
   InventoryItem,
-  MacroProgress,
-  MealType,
+  PreparedDishDto,
 } from '../../types/api';
+import { EatConfirmPayload, EatTarget, IngredientSelectionResult } from '../../types/modals';
 import { getRecipeMacros, scaleRecipeIngredients } from '../../lib/recipeScaling';
+import {
+  buildChosenIngredientsPayload,
+  buildIngredientBlocks,
+  hasConfigurableIngredientBlocks,
+} from '../recipes/ingredientBlocks';
 
 export type RecipeCatalogFilter = 'all' | 'cookable' | 'expiring';
 
@@ -68,10 +73,11 @@ export function useHomeDashboard(
   );
 
   const [plannedRecipes, setPlannedRecipes] = useState<PlannedRecipeItem[]>([]);
+  const [preparedDishes, setPreparedDishes] = useState<PreparedDishDto[]>([]);
+  const [householdMembers, setHouseholdMembers] = useState<HouseholdMember[]>([]);
   const [catalogRecipes, setCatalogRecipes] = useState<RecipeWithMeta[]>([]);
   const [recommendedRecipes, setRecommendedRecipes] = useState<RecipeWithMeta[]>([]);
   const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([]);
-  const [macroProgress, setMacroProgress] = useState<MacroProgress | null>(null);
   const [isLoading, setIsLoading] = useState(false);
 
   const [recipeSearch, setRecipeSearch] = useState('');
@@ -80,9 +86,14 @@ export function useHomeDashboard(
   const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
   const [isClearingPlanned, setIsClearingPlanned] = useState(false);
   const [removeConfirmItem, setRemoveConfirmItem] = useState<PlannedRecipeItem | null>(null);
-  const [consumeModalItem, setConsumeModalItem] = useState<PlannedRecipeItem | null>(null);
+  const [eatTarget, setEatTarget] = useState<EatTarget | null>(null);
+  const [isEating, setIsEating] = useState(false);
+  const [isProductPickerOpen, setIsProductPickerOpen] = useState(false);
+  const [discardingDishId, setDiscardingDishId] = useState<string | null>(null);
   const [consumingPlannedId, setConsumingPlannedId] = useState<string | null>(null);
   const [updatingPlannedId, setUpdatingPlannedId] = useState<string | null>(null);
+  const [planSelectionRecipe, setPlanSelectionRecipe] = useState<RecipeWithMeta | null>(null);
+  const [isAddingToPlan, setIsAddingToPlan] = useState(false);
   const [missingModalData, setMissingModalData] = useState<{
     recipeTitle: string;
     missingIngredients: InsufficientInventoryExtensions['missingIngredients'];
@@ -92,15 +103,23 @@ export function useHomeDashboard(
     setIsLoading(true);
     const hid = resolveHouseholdId();
     try {
-      const [plannedRes, catalogRes, recsRes, expiringRes, inventoryRes, macrosRes] =
-        await Promise.allSettled([
-          getPlannedRecipes(hid),
-          getRecipes(hid),
-          ediensApi.recipes.getRecommendations({ householdId: hid, limit: 50 }),
-          getExpiringRecommendations(hid),
-          hid ? ediensApi.inventory.getItems({ householdId: hid }) : Promise.resolve([]),
-          ediensApi.nutrition.getProgress(),
-        ]);
+      const [
+        plannedRes,
+        catalogRes,
+        recsRes,
+        expiringRes,
+        inventoryRes,
+        preparedRes,
+        membersRes,
+      ] = await Promise.allSettled([
+        getPlannedRecipes(hid),
+        getRecipes(hid),
+        ediensApi.recipes.getRecommendations({ householdId: hid, limit: 50 }),
+        getExpiringRecommendations(hid),
+        hid ? ediensApi.inventory.getItems({ householdId: hid }) : Promise.resolve([]),
+        hid ? ediensApi.preparedDishes.list(hid) : Promise.resolve({ householdId: '', items: [] }),
+        hid ? ediensApi.households.getMembers(hid) : Promise.resolve([]),
+      ]);
 
       if (plannedRes.status === 'fulfilled') setPlannedRecipes(plannedRes.value);
       if (catalogRes.status === 'fulfilled') {
@@ -127,8 +146,13 @@ export function useHomeDashboard(
       if (inventoryRes.status === 'fulfilled') {
         setInventoryItems(Array.isArray(inventoryRes.value) ? inventoryRes.value : []);
       }
-      if (macrosRes.status === 'fulfilled') {
-        setMacroProgress(macrosRes.value);
+      if (preparedRes.status === 'fulfilled') {
+        setPreparedDishes(
+          Array.isArray(preparedRes.value.items) ? preparedRes.value.items : []
+        );
+      }
+      if (membersRes.status === 'fulfilled') {
+        setHouseholdMembers(Array.isArray(membersRes.value) ? membersRes.value : []);
       }
     } catch (err: unknown) {
       onShowToast(
@@ -216,21 +240,109 @@ export function useHomeDashboard(
     }
   };
 
-  const executeConsumePlanned = async (
-    item: PlannedRecipeItem,
-    servings: number,
-    mealType: MealType
-  ) => {
-    const title = item.recipeTitle || 'Запланована страва';
-    setConsumingPlannedId(item.id);
+  const openEatPreparedDish = (dish: PreparedDishDto) => {
+    setEatTarget({
+      kind: 'prepared-dish',
+      preparedDishId: dish.id,
+      title: dish.name,
+      availableServings: dish.remainingServings,
+      caloriesPerServing: dish.caloriesPerServing,
+      proteinPerServing: dish.proteinPerServing,
+      fatPerServing: dish.fatPerServing,
+      carbsPerServing: dish.carbsPerServing,
+    });
+  };
+
+  const handleDiscardPreparedDish = async (dish: PreparedDishDto) => {
+    const hid = resolveHouseholdId();
+    setDiscardingDishId(dish.id);
     try {
-      await consumePlannedRecipe(item.id, { servings, mealType }, resolveHouseholdId());
-      setConsumeModalItem(null);
+      await ediensApi.preparedDishes.delete(hid, dish.id);
+      setPreparedDishes((prev) => prev.filter((d) => d.id !== dish.id));
+      onShowToast('Страву видалено', `«${dish.name}» прибрано з готових страв.`, 'info');
+    } catch (err: unknown) {
       onShowToast(
-        'Страву приготовано!',
-        `«${title}» (${servings} порц.) списано із запасів, а макроси додано до щоденника.`,
-        'success'
+        'Помилка',
+        getErrorMessage(err, 'Не вдалося видалити готову страву'),
+        'error'
       );
+    } finally {
+      setDiscardingDishId(null);
+    }
+  };
+
+  const executeEat = async (payload: EatConfirmPayload) => {
+    const hid = resolveHouseholdId();
+    const { target, mealType, memberPortions, totalAmount } = payload;
+
+    setIsEating(true);
+    if (target.kind === 'recipe' && target.plannedItem) {
+      setConsumingPlannedId(target.plannedItem.id);
+    }
+
+    const title =
+      target.kind === 'prepared-dish'
+        ? target.title
+        : target.kind === 'recipe'
+          ? target.recipe.title
+          : target.productName;
+
+    try {
+      if (target.kind === 'prepared-dish') {
+        await ediensApi.meals.eat(hid, {
+          sourceType: 'PreparedDish',
+          mealType,
+          preparedDishId: target.preparedDishId,
+          quantity: totalAmount,
+          consumers: memberPortions.map((p) => ({ userId: p.userId, amount: p.amount })),
+        });
+      } else if (target.kind === 'recipe') {
+        await ediensApi.meals.eat(hid, {
+          sourceType: 'Recipe',
+          mealType,
+          recipeId: target.recipe.id,
+          deductInventory: true,
+          chosenIngredients: target.plannedItem?.chosenIngredients ?? null,
+          quantity: totalAmount,
+          consumers: memberPortions.map((p) => ({ userId: p.userId, amount: p.amount })),
+        });
+
+        if (target.plannedItem) {
+          const remaining = target.plannedItem.servings - totalAmount;
+          if (remaining <= 0) {
+            await removePlannedRecipe(target.plannedItem.id, hid);
+          } else {
+            await updatePlannedRecipe(target.plannedItem.id, { servings: remaining }, hid);
+          }
+        }
+      } else {
+        await ediensApi.meals.eat(hid, {
+          sourceType: 'DirectProduct',
+          mealType,
+          inventoryItemId: target.inventoryItemId ?? null,
+          productId: target.productId ?? null,
+          unit: target.unit,
+          deductFromStock: Boolean(target.inventoryItemId),
+          quantity: totalAmount,
+          consumers: memberPortions.map((p) => ({ userId: p.userId, amount: p.amount })),
+        });
+      }
+
+      setEatTarget(null);
+      if (target.kind === 'direct-product') {
+        onShowToast(
+          'Продукт спожито!',
+          `«${title}» (${totalAmount} ${target.unit}) списано із запасів, а макроси додано до щоденника.`,
+          'success'
+        );
+      } else {
+        onShowToast(
+          'Страву спожито!',
+          `«${title}» (${totalAmount} порц.) додано до щоденника.`,
+          'success'
+        );
+      }
+
       window.dispatchEvent(new CustomEvent('ediens:refresh-data'));
       window.dispatchEvent(new CustomEvent('ediens:inventory-updated'));
       window.dispatchEvent(new CustomEvent('ediens:macros-updated'));
@@ -241,23 +353,39 @@ export function useHomeDashboard(
         const ext = err.problem?.extensions as Record<string, unknown> | undefined;
         const missing = (ext?.missingIngredients ||
           []) as InsufficientInventoryExtensions['missingIngredients'];
-        setConsumeModalItem(null);
+        setEatTarget(null);
         setMissingModalData({ recipeTitle: title, missingIngredients: missing });
       } else {
         onShowToast(
           'Помилка',
-          getErrorMessage(err, 'Не вдалося приготувати заплановану страву'),
+          getErrorMessage(err, 'Не вдалося записати споживання'),
           'error'
         );
       }
     } finally {
+      setIsEating(false);
       setConsumingPlannedId(null);
     }
   };
 
-  const handleAddToPlan = async (recipeId: string, title?: string) => {
+  const executeAddToPlan = async (
+    recipeId: string,
+    title?: string,
+    selection?: IngredientSelectionResult
+  ) => {
+    setIsAddingToPlan(true);
     try {
-      await addPlannedRecipe(recipeId, 1, resolveHouseholdId());
+      const recipe = allMergedRecipes.find((r) => r.id === recipeId);
+      const chosenIngredients = recipe
+        ? buildChosenIngredientsPayload(recipe.ingredients || [], selection)
+        : undefined;
+      await addPlannedRecipe(
+        recipeId,
+        1,
+        resolveHouseholdId(),
+        chosenIngredients ?? null
+      );
+      setPlanSelectionRecipe(null);
       window.dispatchEvent(new CustomEvent('ediens:planned-updated'));
       onShowToast(
         'Додано в план',
@@ -267,7 +395,30 @@ export function useHomeDashboard(
       await loadDashboard();
     } catch (err: unknown) {
       onShowToast('Помилка', getErrorMessage(err, 'Не вдалося додати страву в план'), 'error');
+    } finally {
+      setIsAddingToPlan(false);
     }
+  };
+
+  const handleAddToPlan = async (recipeId: string, title?: string) => {
+    const existingPlanned = plannedRecipes.find((p) => p.recipeId === recipeId);
+    if (existingPlanned) {
+      await handleRemovePlanned(existingPlanned);
+      return;
+    }
+
+    const recipe = allMergedRecipes.find((r) => r.id === recipeId);
+    if (recipe && hasConfigurableIngredientBlocks(recipe.ingredients || [])) {
+      setPlanSelectionRecipe(recipe);
+      return;
+    }
+
+    await executeAddToPlan(recipeId, title ?? recipe?.title);
+  };
+
+  const handleConfirmPlanSelection = async (selection: IngredientSelectionResult) => {
+    if (!planSelectionRecipe) return;
+    await executeAddToPlan(planSelectionRecipe.id, planSelectionRecipe.title, selection);
   };
 
   const handleAddMissingToShopping = async (
@@ -390,28 +541,63 @@ export function useHomeDashboard(
     return candidates[0] ?? null;
   }, [allMergedRecipes]);
 
-  const readinessScore = useMemo(() => {
-    if (allMergedRecipes.length > 0) {
-      return Math.round((filterCounts.cookable / allMergedRecipes.length) * 100);
-    }
-    if (inventoryItems.length > 0) {
-      const freshCount = inventoryItems.filter((i) => i.daysUntilExpiration > 2).length;
-      return Math.round((freshCount / inventoryItems.length) * 100);
-    }
-    return 0;
-  }, [allMergedRecipes.length, filterCounts.cookable, inventoryItems]);
+  const openEatPlanned = useCallback(
+    (item: PlannedRecipeItem) => {
+      const matched = allMergedRecipes.find((r) => r.id === item.recipeId);
+      const fallbackRecipe: RecipeWithMeta = matched ?? {
+        id: item.recipeId,
+        title: item.recipeTitle || 'Запланована страва',
+        instructions: '',
+        prepTimeMinutes: 0,
+        totalCalories: item.calories ?? 0,
+        totalProtein: item.protein ?? 0,
+        totalFat: item.fat ?? 0,
+        totalCarbs: item.carbs ?? 0,
+        calories: item.calories ?? 0,
+        protein: item.protein ?? 0,
+        fat: item.fat ?? 0,
+        carbs: item.carbs ?? 0,
+        ingredients: (item.ingredients ?? []).map((ing) => ({
+          id: ing.productId ?? undefined,
+          productId: ing.productId ?? '',
+          productName: ing.productName,
+          quantity: ing.quantity,
+          unit: ing.unit as RecipeWithMeta['ingredients'][number]['unit'],
+          availableQuantity: ing.availableQuantity,
+          isAvailable: ing.isAvailable,
+          isOptional: ing.isOptional,
+        })),
+      };
+
+      setEatTarget({
+        kind: 'recipe',
+        recipe: fallbackRecipe,
+        plannedItem: item,
+        initialServings: item.servings,
+      });
+    },
+    [allMergedRecipes]
+  );
+
+  const planSelectionBlocks = useMemo(
+    () =>
+      planSelectionRecipe
+        ? buildIngredientBlocks(planSelectionRecipe.ingredients || [], 1)
+        : [],
+    [planSelectionRecipe]
+  );
 
   return {
     plannedRecipes,
     plannedRecipeIds,
+    preparedDishes,
+    householdMembers,
     allMergedRecipes,
     enrichedAndSortedRecipes,
     filterCounts,
     inventoryItems,
     expiringSoonItems,
     topExpiringRecipe,
-    readinessScore,
-    macroProgress,
     isLoading,
     recipeSearch,
     setRecipeSearch,
@@ -422,18 +608,30 @@ export function useHomeDashboard(
     isClearingPlanned,
     removeConfirmItem,
     setRemoveConfirmItem,
-    consumeModalItem,
-    setConsumeModalItem,
+    eatTarget,
+    setEatTarget,
+    isEating,
+    isProductPickerOpen,
+    setIsProductPickerOpen,
+    discardingDishId,
     consumingPlannedId,
     updatingPlannedId,
+    planSelectionRecipe,
+    setPlanSelectionRecipe,
+    planSelectionBlocks,
+    isAddingToPlan,
     missingModalData,
     setMissingModalData,
     loadDashboard,
     handleUpdateServings,
     handleRemovePlanned,
     handleConfirmClearPlanned,
-    executeConsumePlanned,
+    openEatPlanned,
+    openEatPreparedDish,
+    handleDiscardPreparedDish,
+    executeEat,
     handleAddToPlan,
+    handleConfirmPlanSelection,
     handleAddMissingToShopping,
   };
 }

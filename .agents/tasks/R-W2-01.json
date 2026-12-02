@@ -1,0 +1,15 @@
+{
+  "id": "R-W2-01",
+  "wave": 2,
+  "title": "Backend Entities, DbContext, Migrations & Seeder",
+  "status": "IN_PROGRESS",
+  "owner": "Dev 2A",
+  "owned_paths": [
+    "src/Ediens.Api/Entities/**",
+    "src/Ediens.Api/Data/**",
+    "src/Ediens.Api/Features/Common/DatabaseSeeder.cs",
+    "src/Ediens.Api/Features/EndpointExtensions.cs",
+    "src/Ediens.Api/Program.cs"
+  ],
+  "dependencies": []
+}

@@ -3,6 +3,7 @@ using Ediens.Api.Common.Errors;
 using Ediens.Api.Data;
 using Ediens.Api.Entities;
 using Ediens.Api.Features.Common;
+using Ediens.Api.Features.Meals;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -103,6 +104,34 @@ public static class NutritionEndpoints
                     CreatedAt = DateTime.UtcNow
                 };
                 db.NutritionTargets.Add(target);
+            }
+
+            // Синхронізуємо Target* у вже збережених DailyNutritionSummary до наступної дати зміни цілі
+            var nextEffectiveFrom = await db.NutritionTargets
+                .Where(t => t.UserId == userId && t.EffectiveFrom > effectiveDate)
+                .OrderBy(t => t.EffectiveFrom)
+                .Select(t => (DateOnly?)t.EffectiveFrom)
+                .FirstOrDefaultAsync(ct);
+
+            var summariesQuery = db.DailyNutritionSummaries
+                .Where(s => s.UserId == userId && s.Date >= effectiveDate);
+            if (nextEffectiveFrom.HasValue)
+            {
+                summariesQuery = summariesQuery.Where(s => s.Date < nextEffectiveFrom.Value);
+            }
+
+            var summariesToSync = await summariesQuery.ToListAsync(ct);
+            if (summariesToSync.Count > 0)
+            {
+                var syncNow = DateTime.UtcNow;
+                foreach (var summary in summariesToSync)
+                {
+                    summary.TargetCalories = target.TargetCalories;
+                    summary.TargetProtein = target.TargetProtein;
+                    summary.TargetFat = target.TargetFat;
+                    summary.TargetCarbs = target.TargetCarbs;
+                    summary.UpdatedAt = syncNow;
+                }
             }
 
             await db.SaveChangesAsync(ct);
@@ -250,6 +279,197 @@ public static class NutritionEndpoints
         })
         .WithName("GetMacroProgress")
         .WithSummary("Отримати щоденний прогрес споживання макронутрієнтів та залишок бюджету");
+
+        // 4. GET /api/v1/nutrition/history
+        endpoints.MapGet("/api/v1/nutrition/history", async (
+            string? from,
+            string? to,
+            Guid? householdId,
+            HttpContext context,
+            EdiensDbContext db,
+            CancellationToken ct) =>
+        {
+            var currentUserId = UserContext.GetCurrentUserId(context);
+            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+            var errors = new Dictionary<string, string[]>();
+
+            DateOnly toDate = today;
+            if (!string.IsNullOrWhiteSpace(to))
+            {
+                if (!DateOnly.TryParseExact(to, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedTo))
+                {
+                    errors["to"] = [$"Invalid 'to' date '{to}'. Expected format: YYYY-MM-DD."];
+                }
+                else
+                {
+                    toDate = parsedTo;
+                }
+            }
+
+            DateOnly fromDate = toDate.AddDays(-6);
+            if (!string.IsNullOrWhiteSpace(from))
+            {
+                if (!DateOnly.TryParseExact(from, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedFrom))
+                {
+                    errors["from"] = [$"Invalid 'from' date '{from}'. Expected format: YYYY-MM-DD."];
+                }
+                else
+                {
+                    fromDate = parsedFrom;
+                }
+            }
+
+            if (errors.Count == 0)
+            {
+                if (fromDate > toDate)
+                {
+                    errors["from"] = ["'from' date must be on or before 'to' date."];
+                }
+                else if (toDate.DayNumber - fromDate.DayNumber > 90)
+                {
+                    errors["from"] = ["Date range must not exceed 90 days."];
+                }
+            }
+
+            if (errors.Count > 0)
+            {
+                return EdiensResults.ValidationProblem(context.Request.Path, errors: errors);
+            }
+
+            var summariesByDate = await db.DailyNutritionSummaries
+                .AsNoTracking()
+                .Where(s => s.UserId == currentUserId && s.Date >= fromDate && s.Date <= toDate)
+                .ToDictionaryAsync(s => s.Date, ct);
+
+            var rangeStart = fromDate.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+            var rangeEnd = toDate.AddDays(1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+
+            var mealsQuery = db.MealLogs
+                .AsNoTracking()
+                .Include(m => m.Items)
+                .ThenInclude(i => i.Product)
+                .Where(m => m.UserId == currentUserId && m.LoggedAt >= rangeStart && m.LoggedAt < rangeEnd);
+
+            if (householdId.HasValue)
+            {
+                mealsQuery = mealsQuery.Where(m => m.HouseholdId == householdId.Value);
+            }
+
+            var mealLogs = await mealsQuery
+                .OrderByDescending(m => m.LoggedAt)
+                .ToListAsync(ct);
+
+            var mealsByDate = mealLogs
+                .GroupBy(m => DateOnly.FromDateTime(m.LoggedAt))
+                .ToDictionary(g => g.Key, g => g.ToList());
+
+            var targets = await db.NutritionTargets
+                .AsNoTracking()
+                .Where(t => t.UserId == currentUserId && t.EffectiveFrom <= toDate)
+                .OrderByDescending(t => t.EffectiveFrom)
+                .ThenByDescending(t => t.CreatedAt)
+                .ToListAsync(ct);
+
+            var days = new List<DailyNutritionHistoryDto>();
+            for (var date = fromDate; date <= toDate; date = date.AddDays(1))
+            {
+                var dayMeals = mealsByDate.GetValueOrDefault(date) ?? [];
+                var summary = summariesByDate.GetValueOrDefault(date);
+
+                // Якщо задано фільтр householdId або DailyNutritionSummary ще не існує — агрегуємо з MealLogs
+                decimal totalCalories;
+                decimal totalProtein;
+                decimal totalFat;
+                decimal totalCarbs;
+                int mealsCount;
+
+                if (!householdId.HasValue && summary != null)
+                {
+                    totalCalories = summary.TotalCalories;
+                    totalProtein = summary.TotalProtein;
+                    totalFat = summary.TotalFat;
+                    totalCarbs = summary.TotalCarbs;
+                    mealsCount = summary.MealsCount;
+                }
+                else
+                {
+                    totalCalories = Math.Round(dayMeals.Sum(m => m.Calories), 1);
+                    totalProtein = Math.Round(dayMeals.Sum(m => m.Protein), 1);
+                    totalFat = Math.Round(dayMeals.Sum(m => m.Fat), 1);
+                    totalCarbs = Math.Round(dayMeals.Sum(m => m.Carbs), 1);
+                    mealsCount = dayMeals.Count;
+                }
+
+                decimal targetCalories;
+                decimal targetProtein;
+                decimal targetFat;
+                decimal targetCarbs;
+
+                if (summary != null)
+                {
+                    targetCalories = summary.TargetCalories;
+                    targetProtein = summary.TargetProtein;
+                    targetFat = summary.TargetFat;
+                    targetCarbs = summary.TargetCarbs;
+                }
+                else
+                {
+                    var activeTarget = targets.FirstOrDefault(t => t.EffectiveFrom <= date);
+                    targetCalories = activeTarget?.TargetCalories ?? DefaultTargetCalories;
+                    targetProtein = activeTarget?.TargetProtein ?? DefaultTargetProtein;
+                    targetFat = activeTarget?.TargetFat ?? DefaultTargetFat;
+                    targetCarbs = activeTarget?.TargetCarbs ?? DefaultTargetCarbs;
+                }
+
+                var percentages = new MacroPercentages(
+                    Calories: targetCalories > 0 ? Math.Round((totalCalories / targetCalories) * 100m, 1) : 0m,
+                    Protein: targetProtein > 0 ? Math.Round((totalProtein / targetProtein) * 100m, 1) : 0m,
+                    Fat: targetFat > 0 ? Math.Round((totalFat / targetFat) * 100m, 1) : 0m,
+                    Carbs: targetCarbs > 0 ? Math.Round((totalCarbs / targetCarbs) * 100m, 1) : 0m
+                );
+
+                var mealDtos = dayMeals.Select(m => new MealLogDetailDto(
+                    Id: m.Id,
+                    UserId: m.UserId,
+                    MealType: m.MealType,
+                    LoggedAt: m.LoggedAt,
+                    Calories: m.Calories,
+                    Protein: m.Protein,
+                    Fat: m.Fat,
+                    Carbs: m.Carbs,
+                    IdempotencyKey: m.IdempotencyKey,
+                    Items: m.Items.Select(i => new MealLogItemDto(
+                        Id: i.Id,
+                        ProductId: i.ProductId,
+                        ProductName: i.Product?.Name ?? "Продукт",
+                        Quantity: i.Quantity,
+                        Unit: i.Unit,
+                        Calories: i.Calories,
+                        Protein: i.Protein,
+                        Fat: i.Fat,
+                        Carbs: i.Carbs
+                    )).ToList()
+                )).ToList();
+
+                days.Add(new DailyNutritionHistoryDto(
+                    Date: date.ToString("yyyy-MM-dd"),
+                    Totals: new MacroBudgetValues(totalCalories, totalProtein, totalFat, totalCarbs),
+                    Targets: new MacroBudgetValues(targetCalories, targetProtein, targetFat, targetCarbs),
+                    Percentages: percentages,
+                    MealsCount: mealsCount,
+                    Meals: mealDtos
+                ));
+            }
+
+            return Results.Ok(new NutritionHistoryResponse(
+                From: fromDate.ToString("yyyy-MM-dd"),
+                To: toDate.ToString("yyyy-MM-dd"),
+                Days: days
+            ));
+        })
+        .WithTags("Nutrition")
+        .WithName("GetNutritionHistory")
+        .WithSummary("Отримати історію споживання макронутрієнтів за період");
 
         return endpoints;
     }

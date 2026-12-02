@@ -286,6 +286,7 @@ export interface ProductBarcodeDetailsResponse {
 }
 
 export interface RecipeIngredient {
+  id?: string;
   productId: string;
   productName: string;
   quantity: number;
@@ -293,6 +294,32 @@ export interface RecipeIngredient {
   isAvailable?: boolean;
   availableQuantity?: number;
   isOptional?: boolean;
+  optionGroupKey?: string | null;
+  groupLabel?: string | null;
+  sortOrder?: number;
+}
+
+export interface RecipeIngredientRequest {
+  productId?: string | null;
+  productName: string;
+  quantity: number;
+  unit: MeasurementUnit | string;
+  isOptional?: boolean;
+  optionGroupKey?: string | null;
+  groupLabel?: string | null;
+  sortOrder?: number;
+  availableQuantity?: number;
+  isAvailable?: boolean;
+}
+
+export interface ChosenIngredientSelection {
+  recipeIngredientId: string;
+  productId: string;
+  productName: string;
+  quantity: number;
+  unit: MeasurementUnit | string;
+  optionGroupKey?: string | null;
+  isOptional: boolean;
 }
 
 export interface Recipe {
@@ -386,6 +413,8 @@ export interface MealLogResponse {
   remainingBudgetToday: MacroBudgetValues;
 }
 
+export type EatSourceType = 'PreparedDish' | 'Recipe' | 'DirectProduct';
+
 export interface MealLog {
   id: string;
   userId: string;
@@ -395,6 +424,171 @@ export interface MealLog {
   protein: number;
   fat: number;
   carbs: number;
+  householdId?: string | null;
+  sourceType?: EatSourceType | 'Manual' | string | null;
+  sourceId?: string | null;
+  servings?: number | null;
   idempotencyKey?: string | null;
   items?: MealLogItem[];
+}
+
+// ============================================================================
+// Planned Recipes, Prepared Dishes, Unified Eat & Macro History DTOs
+// ============================================================================
+
+export interface PlannedRecipeIngredientStatus {
+  id?: string;
+  productId: string;
+  productName: string;
+  quantity: number;
+  unit: MeasurementUnit | string;
+  isAvailable: boolean;
+  availableQuantity: number;
+  isOptional?: boolean;
+  optionGroupKey?: string | null;
+  groupLabel?: string | null;
+  sortOrder?: number;
+}
+
+export interface PlannedRecipeItem {
+  id: string;
+  householdId: string;
+  recipeId: string;
+  recipeTitle: string;
+  prepTimeMinutes: number;
+  calories: number;
+  protein: number;
+  fat: number;
+  carbs: number;
+  servings: number;
+  plannedDate?: string | null;
+  notes?: string | null;
+  ingredients: PlannedRecipeIngredientStatus[];
+  chosenIngredients?: ChosenIngredientSelection[] | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreatePlannedRecipeRequest {
+  recipeId: string;
+  servings?: number;
+  plannedDate?: string | null;
+  notes?: string | null;
+  chosenIngredients?: ChosenIngredientSelection[] | null;
+}
+
+export interface UpdatePlannedRecipeRequest {
+  servings?: number;
+  plannedDate?: string | null;
+  notes?: string | null;
+  chosenIngredients?: ChosenIngredientSelection[] | null;
+}
+
+export interface PreparedDishDto {
+  id: string;
+  householdId: string;
+  recipeId?: string | null;
+  name: string;
+  totalServings: number;
+  remainingServings: number;
+  caloriesPerServing: number;
+  proteinPerServing: number;
+  fatPerServing: number;
+  carbsPerServing: number;
+  chosenIngredients: ChosenIngredientSelection[];
+  preparedAt: string;
+  expiresAt: string;
+  preparedByUserId?: string | null;
+}
+
+export interface PreparedDishListResponse {
+  householdId: string;
+  items: PreparedDishDto[];
+}
+
+export interface PrepareRecipeRequest {
+  recipeId: string;
+  servings?: number;
+  plannedRecipeId?: string | null;
+  chosenIngredients?: ChosenIngredientSelection[] | null;
+  expiresAt?: string | null;
+}
+
+export interface UpdatePreparedDishRequest {
+  remainingServings: number;
+}
+
+export interface MealConsumerInput {
+  userId: string;
+  amount: number;
+}
+
+export interface EatMealRequest {
+  sourceType: EatSourceType;
+  mealType?: MealType | string;
+  loggedAt?: string | null;
+  preparedDishId?: string | null;
+  recipeId?: string | null;
+  deductInventory?: boolean;
+  chosenIngredients?: ChosenIngredientSelection[] | null;
+  inventoryItemId?: string | null;
+  productId?: string | null;
+  unit?: MeasurementUnit | string | null;
+  deductFromStock?: boolean;
+  calories?: number | null;
+  protein?: number | null;
+  fat?: number | null;
+  carbs?: number | null;
+  quantity?: number | null;
+  consumers?: MealConsumerInput[] | null;
+}
+
+export interface CookedBatchDeduction {
+  batchId: string;
+  productName: string;
+  deductedQuantity: number;
+  remainingQuantity: number;
+  unit: string;
+}
+
+export interface EatMealResponse {
+  sourceType: EatSourceType | string;
+  sourceId: string;
+  householdId: string;
+  mealType: MealType | string;
+  loggedAt: string;
+  remainingServings?: number | null;
+  deductedBatches: CookedBatchDeduction[];
+  createdLogs: MealLogResponse[];
+}
+
+export interface MealLogDetailDto {
+  id: string;
+  userId: string;
+  loggedAt: string;
+  mealType: MealType | string;
+  calories: number;
+  protein: number;
+  fat: number;
+  carbs: number;
+  householdId?: string | null;
+  sourceType?: EatSourceType | 'Manual' | string | null;
+  sourceId?: string | null;
+  servings?: number | null;
+  items?: MealLogItem[];
+}
+
+export interface DailyNutritionHistoryDto {
+  date: string;
+  totals: MacroBudgetValues;
+  targets: MacroBudgetValues;
+  percentages: MacroPercentages;
+  mealsCount: number;
+  meals: MealLogDetailDto[];
+}
+
+export interface NutritionHistoryResponse {
+  from: string;
+  to: string;
+  days: DailyNutritionHistoryDto[];
 }

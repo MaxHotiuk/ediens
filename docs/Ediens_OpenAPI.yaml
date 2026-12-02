@@ -656,8 +656,48 @@ paths:
         '401':
           $ref: '#/components/responses/401Unauthorized'
 
-  # ---------------------------------------------------------------------------
-  # 7. GET /recipes/recommendations — Рекомендації рецептів (FR-07)
+  /nutrition/history:
+    get:
+      operationId: getNutritionHistory
+      summary: Отримати багатоденну історію споживання макронутрієнтів та прийомів їжі
+      description: |
+        Повертає агреговані денні підсумки (`DailyNutritionSummary`) та деталізовані прийоми їжі (`MealLog`)
+        за діапазон дат `[from..to]` (максимум 90 днів). За замовчуванням повертає останні 7 днів.
+      tags:
+        - Nutrition
+      parameters:
+        - name: from
+          in: query
+          required: false
+          description: Початкова дата (YYYY-MM-DD, UTC). За замовчуванням `to - 6 днів`.
+          schema:
+            type: string
+            format: date
+        - name: to
+          in: query
+          required: false
+          description: Кінцева дата (YYYY-MM-DD, UTC). За замовчуванням сьогодні.
+          schema:
+            type: string
+            format: date
+        - name: householdId
+          in: query
+          required: false
+          description: Опціональний фільтр прийомів їжі за домогосподарством.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Історія споживання макронутрієнтів успішно отримана.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NutritionHistoryResponse'
+        '400':
+          $ref: '#/components/responses/400ValidationError'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
   # ---------------------------------------------------------------------------
   /recipes/recommendations:
     get:
@@ -1114,7 +1154,150 @@ paths:
           $ref: '#/components/responses/422InsufficientInventory'
 
   # ---------------------------------------------------------------------------
-  # 9. GET /products/search & POST /products & /products/barcode/{code}
+  # 8c. Prepared Dishes (/households/{id}/prepared-dishes) & Unified Eat (/households/{id}/meals/eat)
+  # ---------------------------------------------------------------------------
+  /households/{id}/prepared-dishes:
+    get:
+      operationId: listPreparedDishes
+      summary: Отримати список активних готових страв у холодильнику домогосподарства
+      tags:
+        - PreparedDishes
+      parameters:
+        - $ref: '#/components/parameters/HouseholdIdPath'
+      responses:
+        '200':
+          description: Список готових страв успішно отримано.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PreparedDishListResponse'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          $ref: '#/components/responses/403HouseholdAccessDenied'
+    post:
+      operationId: prepareDish
+      summary: Приготувати заготовку (PreparedDish) зі списанням інгредієнтів за FEFO без логування в MealLogs
+      tags:
+        - PreparedDishes
+      parameters:
+        - $ref: '#/components/parameters/HouseholdIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PrepareRecipeRequest'
+      responses:
+        '201':
+          description: Готову страву створено; інгредієнти списано за FEFO.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PreparedDishDto'
+        '400':
+          $ref: '#/components/responses/400ValidationError'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          $ref: '#/components/responses/403HouseholdAccessDenied'
+        '404':
+          $ref: '#/components/responses/404ItemNotFound'
+        '422':
+          $ref: '#/components/responses/422InsufficientInventory'
+
+  /households/{id}/prepared-dishes/{dishId}:
+    patch:
+      operationId: updatePreparedDish
+      summary: Оновити залишок порцій готової страви
+      tags:
+        - PreparedDishes
+      parameters:
+        - $ref: '#/components/parameters/HouseholdIdPath'
+        - name: dishId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdatePreparedDishRequest'
+      responses:
+        '200':
+          description: Готову страву оновлено.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PreparedDishDto'
+        '400':
+          $ref: '#/components/responses/400ValidationError'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          $ref: '#/components/responses/403HouseholdAccessDenied'
+        '404':
+          $ref: '#/components/responses/404ItemNotFound'
+    delete:
+      operationId: deletePreparedDish
+      summary: Видалити готову страву зі списку домогосподарства
+      tags:
+        - PreparedDishes
+      parameters:
+        - $ref: '#/components/parameters/HouseholdIdPath'
+        - name: dishId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Готову страву видалено.
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          $ref: '#/components/responses/403HouseholdAccessDenied'
+        '404':
+          $ref: '#/components/responses/404ItemNotFound'
+
+  /households/{id}/meals/eat:
+    post:
+      operationId: eatMeal
+      summary: Уніфіковане споживання страви або продукту з розподілом порцій між членами домогосподарства
+      description: |
+        Підтримує три джерела (`sourceType`): `PreparedDish`, `Recipe` та `DirectProduct`.
+        Кожен `userId` у масиві `consumers` повинен бути активним членом домогосподарства (`Owner` або `Member`; `Guest` та сторонні користувачі відхиляються з `403 Forbidden`).
+      tags:
+        - Nutrition
+      parameters:
+        - $ref: '#/components/parameters/HouseholdIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EatMealRequest'
+      responses:
+        '201':
+          description: Споживання успішно зафіксовано у MealLogs та DailyNutritionSummary.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EatMealResponse'
+        '400':
+          $ref: '#/components/responses/400ValidationError'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '403':
+          $ref: '#/components/responses/403HouseholdAccessDenied'
+        '404':
+          $ref: '#/components/responses/404ItemNotFound'
+        '422':
+          $ref: '#/components/responses/422InsufficientInventory'
   # ---------------------------------------------------------------------------
   /products:
     post:
@@ -2746,6 +2929,17 @@ components:
           type: number
         isOptional:
           type: boolean
+        optionGroupKey:
+          type: string
+          maxLength: 64
+          nullable: true
+        groupLabel:
+          type: string
+          maxLength: 100
+          nullable: true
+        sortOrder:
+          type: integer
+          default: 0
 
     RecipeIngredientRequest:
       type: object
@@ -2768,6 +2962,17 @@ components:
         isOptional:
           type: boolean
           default: false
+        optionGroupKey:
+          type: string
+          maxLength: 64
+          nullable: true
+        groupLabel:
+          type: string
+          maxLength: 100
+          nullable: true
+        sortOrder:
+          type: integer
+          default: 0
 
     CreateOrUpdateRecipeRequest:
       type: object
@@ -2866,6 +3071,11 @@ components:
         notes:
           type: string
           nullable: true
+        chosenIngredients:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/ChosenIngredientSelection'
 
     UpdatePlannedRecipeRequest:
       type: object
@@ -2881,6 +3091,11 @@ components:
         notes:
           type: string
           nullable: true
+        chosenIngredients:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/ChosenIngredientSelection'
 
     PlannedRecipeDto:
       type: object
@@ -2926,6 +3141,11 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/RecipeIngredientDto'
+        chosenIngredients:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/ChosenIngredientSelection'
         createdAt:
           type: string
           format: date-time
@@ -3869,3 +4089,295 @@ components:
                 retryAfterSeconds:
                   type: integer
                   example: 15
+
+    # -------------------------------------------------------------------------
+    # Refinement Lifecycle: ChosenIngredients, PreparedDishes, EatMeal, History
+    # -------------------------------------------------------------------------
+    ChosenIngredientSelection:
+      type: object
+      required:
+        - recipeIngredientId
+        - productId
+        - productName
+        - quantity
+        - unit
+        - isOptional
+      properties:
+        recipeIngredientId:
+          type: string
+          format: uuid
+        productId:
+          type: string
+          format: uuid
+        productName:
+          type: string
+        quantity:
+          type: number
+        unit:
+          $ref: '#/components/schemas/MeasurementUnit'
+        optionGroupKey:
+          type: string
+          nullable: true
+        isOptional:
+          type: boolean
+
+    PreparedDishDto:
+      type: object
+      required:
+        - id
+        - householdId
+        - name
+        - totalServings
+        - remainingServings
+        - caloriesPerServing
+        - proteinPerServing
+        - fatPerServing
+        - carbsPerServing
+        - chosenIngredients
+        - preparedAt
+        - expiresAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        householdId:
+          type: string
+          format: uuid
+        recipeId:
+          type: string
+          format: uuid
+          nullable: true
+        name:
+          type: string
+        totalServings:
+          type: integer
+        remainingServings:
+          type: integer
+        caloriesPerServing:
+          type: number
+        proteinPerServing:
+          type: number
+        fatPerServing:
+          type: number
+        carbsPerServing:
+          type: number
+        chosenIngredients:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChosenIngredientSelection'
+        preparedAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+        preparedByUserId:
+          type: string
+          format: uuid
+          nullable: true
+
+    PreparedDishListResponse:
+      type: object
+      required:
+        - householdId
+        - items
+      properties:
+        householdId:
+          type: string
+          format: uuid
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PreparedDishDto'
+
+    PrepareRecipeRequest:
+      type: object
+      required:
+        - recipeId
+      properties:
+        recipeId:
+          type: string
+          format: uuid
+        servings:
+          type: integer
+          minimum: 1
+          default: 1
+        plannedRecipeId:
+          type: string
+          format: uuid
+          nullable: true
+        chosenIngredients:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/ChosenIngredientSelection'
+        expiresAt:
+          type: string
+          format: date-time
+          nullable: true
+
+    UpdatePreparedDishRequest:
+      type: object
+      required:
+        - remainingServings
+      properties:
+        remainingServings:
+          type: integer
+          minimum: 0
+
+    MealConsumerInput:
+      type: object
+      required:
+        - userId
+        - amount
+      properties:
+        userId:
+          type: string
+          format: uuid
+        amount:
+          type: number
+          exclusiveMinimum: 0
+
+    EatMealRequest:
+      type: object
+      required:
+        - sourceType
+      properties:
+        sourceType:
+          type: string
+          enum: [PreparedDish, Recipe, DirectProduct]
+        mealType:
+          $ref: '#/components/schemas/MealType'
+        loggedAt:
+          type: string
+          format: date-time
+          nullable: true
+        preparedDishId:
+          type: string
+          format: uuid
+          nullable: true
+        recipeId:
+          type: string
+          format: uuid
+          nullable: true
+        deductInventory:
+          type: boolean
+          default: true
+        chosenIngredients:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/ChosenIngredientSelection'
+        inventoryItemId:
+          type: string
+          format: uuid
+          nullable: true
+        productId:
+          type: string
+          format: uuid
+          nullable: true
+        unit:
+          $ref: '#/components/schemas/MeasurementUnit'
+        deductFromStock:
+          type: boolean
+          default: true
+        calories:
+          type: number
+          nullable: true
+        protein:
+          type: number
+          nullable: true
+        fat:
+          type: number
+          nullable: true
+        carbs:
+          type: number
+          nullable: true
+        quantity:
+          type: number
+          nullable: true
+        consumers:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/MealConsumerInput'
+
+    EatMealResponse:
+      type: object
+      required:
+        - sourceType
+        - sourceId
+        - householdId
+        - mealType
+        - loggedAt
+        - deductedBatches
+        - createdLogs
+      properties:
+        sourceType:
+          type: string
+        sourceId:
+          type: string
+          format: uuid
+        householdId:
+          type: string
+          format: uuid
+        mealType:
+          $ref: '#/components/schemas/MealType'
+        loggedAt:
+          type: string
+          format: date-time
+        remainingServings:
+          type: integer
+          nullable: true
+        deductedBatches:
+          type: array
+          items:
+            $ref: '#/components/schemas/CookedBatchDeduction'
+        createdLogs:
+          type: array
+          items:
+            $ref: '#/components/schemas/MealLogResponse'
+
+    DailyNutritionHistoryDto:
+      type: object
+      required:
+        - date
+        - totals
+        - targets
+        - percentages
+        - mealsCount
+        - meals
+      properties:
+        date:
+          type: string
+          format: date
+        totals:
+          $ref: '#/components/schemas/MacroBudgetValues'
+        targets:
+          $ref: '#/components/schemas/MacroBudgetValues'
+        percentages:
+          $ref: '#/components/schemas/MacroPercentages'
+        mealsCount:
+          type: integer
+        meals:
+          type: array
+          items:
+            $ref: '#/components/schemas/MealLogDetailDto'
+
+    NutritionHistoryResponse:
+      type: object
+      required:
+        - from
+        - to
+        - days
+      properties:
+        from:
+          type: string
+          format: date
+        to:
+          type: string
+          format: date
+        days:
+          type: array
+          items:
+            $ref: '#/components/schemas/DailyNutritionHistoryDto'

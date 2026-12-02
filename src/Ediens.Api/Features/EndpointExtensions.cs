@@ -3,6 +3,7 @@ using Ediens.Api.Features.Households;
 using Ediens.Api.Features.Inventory;
 using Ediens.Api.Features.Meals;
 using Ediens.Api.Features.Nutrition;
+using Ediens.Api.Features.PreparedDishes;
 using Ediens.Api.Features.Products;
 using Ediens.Api.Features.Recipes;
 using Ediens.Api.Features.ShoppingList;
@@ -26,6 +27,7 @@ public static class EndpointExtensions
         protectedApi.MapMealEndpoints();
         protectedApi.MapNutritionEndpoints();
         protectedApi.MapRecipeEndpoints();
+        protectedApi.MapPreparedDishEndpoints();
         protectedApi.MapProductEndpoints();
         protectedApi.MapShoppingListEndpoints();
         protectedApi.MapHouseholdEndpoints();

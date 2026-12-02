@@ -37,6 +37,8 @@ const EMPTY_INGREDIENT: IngredientRowState = {
   quantity: '100',
   unit: 'g',
   isOptional: false,
+  optionGroupKey: null,
+  groupLabel: null,
 };
 
 export function RecipeFormModal({
@@ -80,12 +82,15 @@ export function RecipeFormModal({
       );
       const mapped: IngredientRowState[] =
         initialRecipe.ingredients && initialRecipe.ingredients.length > 0
-          ? initialRecipe.ingredients.map((ing) => ({
+          ? initialRecipe.ingredients.map((ing, idx) => ({
               productId: ing.productId,
               productName: ing.productName,
               quantity: String(ing.quantity),
               unit: ing.unit || ('g' as MeasurementUnit),
               isOptional: Boolean(ing.isOptional),
+              optionGroupKey: ing.optionGroupKey ?? null,
+              groupLabel: ing.groupLabel ?? null,
+              sortOrder: ing.sortOrder ?? idx,
             }))
           : [{ ...EMPTY_INGREDIENT }];
       setIngredients(mapped);
@@ -137,11 +142,22 @@ export function RecipeFormModal({
   }, [isOpen, initialRecipe]);
 
   const computedMacros = useMemo(() => {
+    const seenGroupKeys = new Set<string>();
     return ingredients.reduce(
       (acc, row) => {
+        if (row.isOptional) {
+          return acc;
+        }
         const qty = parseFloat(row.quantity);
         if (isNaN(qty) || qty <= 0 || row.caloriesPer100g === undefined) {
           return acc;
+        }
+        const groupKey = row.optionGroupKey?.trim().toLowerCase();
+        if (groupKey) {
+          if (seenGroupKeys.has(groupKey)) {
+            return acc;
+          }
+          seenGroupKeys.add(groupKey);
         }
         const factor =
           row.unit === 'pcs'
@@ -219,6 +235,18 @@ export function RecipeFormModal({
   const handleToggleIngredientOptional = (index: number, isOptional: boolean) => {
     setIngredients((prev) =>
       prev.map((row, idx) => (idx === index ? { ...row, isOptional } : row))
+    );
+  };
+
+  const handleOptionGroupChange = (
+    index: number,
+    optionGroupKey: string | null,
+    groupLabel: string | null
+  ) => {
+    setIngredients((prev) =>
+      prev.map((row, idx) =>
+        idx === index ? { ...row, optionGroupKey, groupLabel } : row
+      )
     );
   };
 
@@ -306,12 +334,16 @@ export function RecipeFormModal({
         setError(`Некоректна кількість для інгредієнта «${row.productName.trim()}».`);
         return;
       }
+      const normalizedGroupKey = row.optionGroupKey?.trim() || null;
       parsedIngredients.push({
         productId: row.productId,
         productName: row.productName.trim(),
         quantity: qty,
         unit: row.unit,
         isOptional: Boolean(row.isOptional),
+        optionGroupKey: normalizedGroupKey,
+        groupLabel: normalizedGroupKey ? row.groupLabel?.trim() || null : null,
+        sortOrder: parsedIngredients.length,
       });
     }
 
@@ -546,6 +578,9 @@ export function RecipeFormModal({
                   onSelectProduct={(product) => handleIngredientSelectProduct(idx, product)}
                   onFieldChange={(field, value) => handleIngredientFieldChange(idx, field, value)}
                   onToggleOptional={(isOpt) => handleToggleIngredientOptional(idx, isOpt)}
+                  onOptionGroupChange={(groupKey, groupLabel) =>
+                    handleOptionGroupChange(idx, groupKey, groupLabel)
+                  }
                   onRemove={() => handleRemoveIngredientRow(idx)}
                   onRequestCreateProduct={(query) => openQuickCreateStep(idx, query)}
                 />

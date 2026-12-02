@@ -1,16 +1,17 @@
 import { useEffect, useState } from 'react';
-import { ArrowUpRight } from 'lucide-react';
 import { RecipeWithMeta } from '../api/recipesAndPlanning';
-import { ScoreRingCard } from '../components/viz/ScoreRingCard';
+import { useAuth } from '../features/auth';
 import { PlannedMealsStrip } from '../features/home/PlannedMealsStrip';
-import { CookPlannedModal } from '../features/home/CookPlannedModal';
 import { ConfirmActionModal } from '../features/home/ConfirmActionModal';
 import { RecipeCatalogSection } from '../features/home/RecipeCatalogSection';
 import { ExpiringSpotlightCard } from '../features/home/ExpiringSpotlightCard';
-import { DailyNutritionCard } from '../features/home/DailyNutritionCard';
 import { useHomeDashboard } from '../features/home/useHomeDashboard';
+import { PreparedDishesList } from '../features/consumption/PreparedDishesList';
+import { EatModal } from '../features/consumption/EatModal';
+import { DirectProductPickerModal } from '../features/consumption/DirectProductPickerModal';
 import { MissingIngredientsModal } from '../features/recipes/MissingIngredientsModal';
 import { RecipeFormModal } from '../features/recipes/RecipeFormModal';
+import { IngredientSelectionModal } from '../features/recipes/IngredientSelectionModal';
 
 export interface HomePageProps {
   householdId?: string;
@@ -31,10 +32,9 @@ export function HomePage({
   onShowToast,
   onNavigateToShoppingList,
   onNavigateToInventory,
-  onNavigateToMacros,
   onOpenRecipe,
-  householdMembersCount = 1,
 }: HomePageProps) {
+  const { user } = useAuth();
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
   const [editingRecipe, setEditingRecipe] = useState<RecipeWithMeta | null>(null);
 
@@ -56,81 +56,25 @@ export function HomePage({
   }, []);
 
   const removeTitle = dashboard.removeConfirmItem?.recipeTitle || 'Запланована страва';
-  const totalRecipesCount = dashboard.allMergedRecipes.length;
-  const cookableCount = dashboard.filterCounts.cookable;
-  const inventoryCount = dashboard.inventoryItems.length;
-  const expiringCount = dashboard.expiringSoonItems.length;
-
-  const heroPrimaryMetric =
-    totalRecipesCount > 0
-      ? `${cookableCount} з ${totalRecipesCount} страв`
-      : `${inventoryCount} продуктів`;
-
-  const heroSubtitle =
-    inventoryCount > 0
-      ? `У запасах ${inventoryCount} позицій · ${dashboard.plannedRecipes.length} у плані`
-      : 'Додайте продукти, щоб бачити готові рецепти';
-
-  const heroStatusText =
-    expiringCount > 0
-      ? `${expiringCount} позицій потребують уваги`
-      : inventoryCount > 0
-        ? 'Запаси у доброму стані'
-        : undefined;
 
   return (
     <div className="space-y-6 sm:space-y-7 animate-fade-in">
-      {/* Screen 1 Top Bento: Hero Readiness + Expiring Spotlight + Daily Nutrition */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-        <div className="lg:col-span-7 flex flex-col gap-5">
-          <ScoreRingCard
-            microLabel="ГОТОВНІСТЬ КУХНІ"
-            primaryMetric={heroPrimaryMetric}
-            subtitle={heroSubtitle}
-            statusText={heroStatusText}
-            score={dashboard.readinessScore}
-            scoreSublabel="ГОТОВО"
-            actionSlot={
-              <div className="flex flex-wrap items-center gap-4">
-                {onNavigateToInventory && (
-                  <button
-                    type="button"
-                    onClick={onNavigateToInventory}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#C8F560] hover:text-[#52D6A8] transition-colors"
-                  >
-                    <span>Запаси</span>
-                    <ArrowUpRight className="h-3.5 w-3.5" />
-                  </button>
-                )}
-                {onNavigateToMacros && (
-                  <button
-                    type="button"
-                    onClick={onNavigateToMacros}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#52D6A8] hover:text-[#C8F560] transition-colors"
-                  >
-                    <span>Макроси</span>
-                    <ArrowUpRight className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-            }
-          />
+      {/* Full-width Expiring Spotlight */}
+      <ExpiringSpotlightCard
+        expiringItems={dashboard.expiringSoonItems}
+        topExpiringRecipe={dashboard.topExpiringRecipe}
+        onOpenInventory={onNavigateToInventory}
+        onOpenRecipe={onOpenRecipe}
+      />
 
-          <ExpiringSpotlightCard
-            expiringItems={dashboard.expiringSoonItems}
-            topExpiringRecipe={dashboard.topExpiringRecipe}
-            onOpenInventory={onNavigateToInventory}
-            onOpenRecipe={onOpenRecipe}
-          />
-        </div>
-
-        <div className="lg:col-span-5">
-          <DailyNutritionCard
-            macroProgress={dashboard.macroProgress}
-            onOpenMacros={onNavigateToMacros}
-          />
-        </div>
-      </div>
+      {/* Prepared Dishes ("Готові страви") + Quick "Зʼїсти продукт" */}
+      <PreparedDishesList
+        dishes={dashboard.preparedDishes}
+        discardingDishId={dashboard.discardingDishId}
+        onEatDish={dashboard.openEatPreparedDish}
+        onDiscardDish={dashboard.handleDiscardPreparedDish}
+        onOpenDirectProductPicker={() => dashboard.setIsProductPickerOpen(true)}
+      />
 
       {/* Today's Planned Meals */}
       <PlannedMealsStrip
@@ -139,7 +83,7 @@ export function HomePage({
         consumingPlannedId={dashboard.consumingPlannedId}
         onOpenRecipe={onOpenRecipe}
         onUpdateServings={dashboard.handleUpdateServings}
-        onCookClick={(item) => dashboard.setConsumeModalItem(item)}
+        onCookClick={dashboard.openEatPlanned}
         onRequestRemove={(item) => dashboard.setRemoveConfirmItem(item)}
         onRequestClearAll={() => dashboard.setIsClearConfirmOpen(true)}
       />
@@ -194,13 +138,24 @@ export function HomePage({
         )}
       />
 
-      <CookPlannedModal
-        item={dashboard.consumeModalItem}
-        isOpen={Boolean(dashboard.consumeModalItem)}
-        onClose={() => dashboard.setConsumeModalItem(null)}
-        onConfirm={dashboard.executeConsumePlanned}
-        householdMembersCount={householdMembersCount}
-        isSubmitting={Boolean(dashboard.consumingPlannedId)}
+      <DirectProductPickerModal
+        isOpen={dashboard.isProductPickerOpen}
+        onClose={() => dashboard.setIsProductPickerOpen(false)}
+        inventoryItems={dashboard.inventoryItems}
+        onSelectProduct={(productTarget) => {
+          dashboard.setIsProductPickerOpen(false);
+          dashboard.setEatTarget(productTarget);
+        }}
+      />
+
+      <EatModal
+        isOpen={Boolean(dashboard.eatTarget)}
+        onClose={() => dashboard.setEatTarget(null)}
+        target={dashboard.eatTarget}
+        householdMembers={dashboard.householdMembers}
+        currentUserId={user?.id}
+        isSubmitting={dashboard.isEating}
+        onConfirm={dashboard.executeEat}
       />
 
       {dashboard.missingModalData && (
@@ -211,6 +166,20 @@ export function HomePage({
           missingIngredients={dashboard.missingModalData.missingIngredients}
           onAddToShoppingList={dashboard.handleAddMissingToShopping}
           onNavigateToShoppingList={onNavigateToShoppingList}
+        />
+      )}
+
+      {dashboard.planSelectionRecipe && (
+        <IngredientSelectionModal
+          isOpen={Boolean(dashboard.planSelectionRecipe)}
+          onClose={() => dashboard.setPlanSelectionRecipe(null)}
+          recipeId={dashboard.planSelectionRecipe.id}
+          recipeTitle={dashboard.planSelectionRecipe.title}
+          servings={1}
+          mode="plan"
+          blocks={dashboard.planSelectionBlocks}
+          isSubmitting={dashboard.isAddingToPlan}
+          onConfirm={dashboard.handleConfirmPlanSelection}
         />
       )}
 
