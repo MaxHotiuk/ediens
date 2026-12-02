@@ -3,15 +3,22 @@ import {
   MealType,
   MeasurementUnit,
   ProductCatalogItem,
+  ShoppingMeasurementUnit,
   MealPhotoAnalysisResponse,
 } from '../../types/api';
 import { Button } from '../../components/ui/Button';
 import { Badge, FilterChip } from '../../components/ui/Badge';
 import { Input, Select, FormField, FormLabel, FormError } from '../../components/ui/Input';
+import { QuantityStepper } from '../../components/ui/QuantityStepper';
 import { Card, CardHeader, CardTitle, CardContent } from '../../components/ui/Card';
 import { Utensils, Plus, Search, Loader2, Camera, ImagePlus, Sparkles, X, RefreshCw } from 'lucide-react';
 import { ediensApi, generateUuid, EdiensApiError } from '../../api/client';
-import { calculateMacrosForAmount, inferDefaultUnit } from '../../lib/storageHeuristics';
+import {
+  ALL_UNIT_OPTIONS,
+  calculateMacrosForAmount,
+  inferDefaultUnit,
+  toCanonicalMeasurement,
+} from '../../lib/storageHeuristics';
 import { prepareImageForUpload } from '../../lib/imagePrep';
 import { MEAL_TYPE_LIST } from './macroUtils';
 import { cn } from '../../lib/utils';
@@ -71,7 +78,7 @@ export function MealLogForm({ onLogMeal, prefill }: MealLogFormProps) {
   const [mealType, setMealType] = useState<MealType>('Breakfast');
   const [productName, setProductName] = useState('');
   const [quantity, setQuantity] = useState<string>('150');
-  const [unit, setUnit] = useState<MeasurementUnit>('g');
+  const [unit, setUnit] = useState<ShoppingMeasurementUnit>('g');
   const [calories, setCalories] = useState<string>('');
   const [protein, setProtein] = useState<string>('');
   const [fat, setFat] = useState<string>('');
@@ -181,7 +188,7 @@ export function MealLogForm({ onLogMeal, prefill }: MealLogFormProps) {
       nutrition: SelectedProductNutrition,
       name: string,
       qtyStr: string,
-      targetUnit: MeasurementUnit
+      targetUnit: ShoppingMeasurementUnit
     ) => {
       const qty = parseFloat(qtyStr);
       const calculated = calculateMacrosForAmount(
@@ -337,7 +344,7 @@ export function MealLogForm({ onLogMeal, prefill }: MealLogFormProps) {
     }
   };
 
-  const handleUnitChange = (nextUnit: MeasurementUnit) => {
+  const handleUnitChange = (nextUnit: ShoppingMeasurementUnit) => {
     setUnit(nextUnit);
     if (selectedProductNutrition) {
       applyCalculatedMacros(selectedProductNutrition, productName, quantity, nextUnit);
@@ -377,11 +384,12 @@ export function MealLogForm({ onLogMeal, prefill }: MealLogFormProps) {
     setIsSubmitting(true);
 
     try {
+      const canonical = toCanonicalMeasurement(qty, unit);
       await onLogMeal({
         mealType,
         productName: productName.trim(),
-        quantity: qty,
-        unit,
+        quantity: canonical.quantity,
+        unit: canonical.unit,
         calories: Math.round(cal),
         protein: Math.round(p * 10) / 10,
         fat: Math.round(f * 10) / 10,
@@ -700,26 +708,28 @@ export function MealLogForm({ onLogMeal, prefill }: MealLogFormProps) {
               <FormLabel htmlFor="meal-qty" required>
                 Порція
               </FormLabel>
-              <div className="grid grid-cols-[1fr_92px] gap-2">
-                <Input
-                  ref={qtyInputRef}
+              <div className="grid grid-cols-[1fr_84px] gap-2">
+                <QuantityStepper
+                  inputRef={qtyInputRef}
                   id="meal-qty"
-                  type="number"
-                  min="0.1"
-                  step="any"
+                  unit={unit}
+                  min={0.1}
                   value={quantity}
                   disabled={isSubmitting}
-                  onChange={(e) => handleQuantityChange(e.target.value)}
+                  onChange={(val) => handleQuantityChange(val)}
                 />
                 <Select
+                  pill
                   aria-label="Одиниця виміру"
                   value={unit}
                   disabled={isSubmitting}
-                  onChange={(e) => handleUnitChange(e.target.value as MeasurementUnit)}
+                  onChange={(e) => handleUnitChange(e.target.value as ShoppingMeasurementUnit)}
                 >
-                  <option value="g">г</option>
-                  <option value="ml">мл</option>
-                  <option value="pcs">шт</option>
+                  {ALL_UNIT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.shortLabel}
+                    </option>
+                  ))}
                 </Select>
               </div>
             </FormField>

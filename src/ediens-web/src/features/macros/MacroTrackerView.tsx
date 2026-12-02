@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   NutritionTargets,
   MacroProgress,
@@ -7,28 +7,20 @@ import {
   DailyNutritionHistoryDto,
   HouseholdMember,
   CreateMealLogRequest,
-  ProductCatalogItem,
-  InventoryItem,
   MealType,
   MeasurementUnit,
 } from '../../types/api';
 import { DirectProductTarget, EatConfirmPayload } from '../../types/modals';
-import { ediensApi, EdiensApiError, generateUuid } from '../../api/client';
+import { ediensApi, EdiensApiError } from '../../api/client';
 import { useAuth } from '../auth';
 import { EatModal } from '../consumption/EatModal';
 import { MacroSummaryHero } from './MacroSummaryHero';
-import { FoodQuickSearchPanel } from './FoodQuickSearchPanel';
 import { MealLogForm, MealLogPayload, MealLogPrefillRequest } from './MealLogForm';
 import { MealHistoryList } from './MealHistoryList';
 import { MacroHistoryPanel, HistoryRangeDays } from './MacroHistoryPanel';
 import { EditTargetsModal } from './EditTargetsModal';
-import {
-  FrequentMealSuggestion,
-  deriveFrequentMeals,
-  getTodayUtcDate,
-  normalizeInventoryPortion,
-} from './macroUtils';
-import { calculateMacrosForAmount, inferDefaultUnit } from '../../lib/storageHeuristics';
+import { getTodayUtcDate } from './macroUtils';
+import { calculateMacrosForAmount } from '../../lib/storageHeuristics';
 
 export interface MacroTrackerViewProps {
   householdId?: string;
@@ -99,8 +91,6 @@ export function MacroTrackerView({ householdId, onShowToast }: MacroTrackerViewP
   const [targets, setTargets] = useState<NutritionTargets>(defaultTargets);
   const [progress, setProgress] = useState<MacroProgress>(defaultProgress);
   const [meals, setMeals] = useState<MealLog[]>([]);
-  const [recentHistoryMeals, setRecentHistoryMeals] = useState<MealLog[]>([]);
-  const [isRefreshing, setIsRefreshing] = useState(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [prefill, setPrefill] = useState<MealLogPrefillRequest | null>(null);
 
@@ -118,7 +108,6 @@ export function MacroTrackerView({ householdId, onShowToast }: MacroTrackerViewP
 
   const prefillVersionRef = useRef(0);
   const inventoryLookupSeqRef = useRef(0);
-  const eatLookupSeqRef = useRef(0);
 
   const triggerPrefill = useCallback(
     (next: Omit<MealLogPrefillRequest, 'version'>) => {
@@ -155,17 +144,15 @@ export function MacroTrackerView({ householdId, onShowToast }: MacroTrackerViewP
   const loadData = useCallback(async () => {
     const todayStr = getTodayUtcDate();
     try {
-      const [targetsData, progressData, mealsData, historyData] = await Promise.all([
+      const [targetsData, progressData, mealsData] = await Promise.all([
         ediensApi.nutrition.getTargets(),
         ediensApi.nutrition.getProgress(todayStr),
         ediensApi.meals.getMeals({ date: todayStr }),
-        ediensApi.meals.getMeals().catch(() => [] as MealLog[]),
       ]);
 
       if (targetsData) setTargets(targetsData);
       if (progressData) setProgress(progressData);
       if (mealsData) setMeals(mealsData);
-      if (historyData) setRecentHistoryMeals(historyData);
     } catch (err: unknown) {
       const msg =
         err instanceof EdiensApiError
@@ -226,24 +213,6 @@ export function MacroTrackerView({ householdId, onShowToast }: MacroTrackerViewP
       cancelled = true;
     };
   }, [householdId]);
-
-  const frequentMeals = useMemo(() => {
-    const source = recentHistoryMeals.length > 0 ? recentHistoryMeals : meals;
-    return deriveFrequentMeals(source, 6);
-  }, [recentHistoryMeals, meals]);
-
-  const handleManualRefresh = async () => {
-    setIsRefreshing(true);
-    try {
-      await Promise.all([
-        loadData(),
-        loadHistory(selectedHistoryDate, historyRangeDays),
-      ]);
-      onShowToast('Оновлено', 'Дані КБЖВ синхронізовано із сервером.', 'info');
-    } finally {
-      setIsRefreshing(false);
-    }
-  };
 
   const handleSaveTargets = async (newTargets: NutritionTargets) => {
     try {
@@ -319,119 +288,6 @@ export function MacroTrackerView({ householdId, onShowToast }: MacroTrackerViewP
       const msg =
         err instanceof EdiensApiError ? err.problem?.detail || err.message : 'Помилка видалення запису';
       onShowToast('Помилка', msg, 'error');
-    }
-  };
-
-  const handleSelectCatalogProduct = (product: ProductCatalogItem) => {
-    inventoryLookupSeqRef.current += 1;
-    const inferredUnit = inferDefaultUnit(product.name);
-    const lowerName = product.name.toLowerCase();
-    const defaultQty =
-      inferredUnit === 'pcs'
-        ? lowerName.includes('яйц')
-          ? 2
-          : 1
-        : inferredUnit === 'ml'
-          ? 250
-          : 150;
-
-    triggerPrefill({
-      productName: product.name,
-      quantity: defaultQty,
-      unit: inferredUnit,
-      per100g: {
-        caloriesPer100g: product.caloriesPer100g,
-        proteinPer100g: product.proteinPer100g,
-        fatPer100g: product.fatPer100g,
-        carbsPer100g: product.carbsPer100g,
-      },
-      scrollIntoView: true,
-    });
-  };
-
-  const handleSelectInventoryItem = async (item: InventoryItem) => {
-    const seq = ++inventoryLookupSeqRef.current;
-    const portion = normalizeInventoryPortion(item);
-
-    triggerPrefill({
-      productName: item.productName,
-      quantity: portion.quantity,
-      unit: portion.unit,
-      directMacros: null,
-      per100g: null,
-      scrollIntoView: true,
-    });
-
-    try {
-      const matches = await ediensApi.products.search(item.productName, 1);
-      if (seq !== inventoryLookupSeqRef.current || matches.length === 0) return;
-
-      const best = matches[0];
-      triggerPrefill({
-        productName: item.productName,
-        quantity: portion.quantity,
-        unit: portion.unit,
-        per100g: {
-          caloriesPer100g: best.caloriesPer100g,
-          proteinPer100g: best.proteinPer100g,
-          fatPer100g: best.fatPer100g,
-          carbsPer100g: best.carbsPer100g,
-        },
-      });
-    } catch {
-      // Non-blocking enrichment; user can enter macros manually if catalog lookup fails
-    }
-  };
-
-  const handleEatCatalogProduct = (product: ProductCatalogItem) => {
-    eatLookupSeqRef.current += 1;
-    const inferredUnit = inferDefaultUnit(product.name);
-    setEatTarget({
-      kind: 'direct-product',
-      productId: product.id,
-      inventoryItemId: null,
-      productName: product.name,
-      unit: inferredUnit,
-      caloriesPer100g: product.caloriesPer100g,
-      proteinPer100g: product.proteinPer100g,
-      fatPer100g: product.fatPer100g,
-      carbsPer100g: product.carbsPer100g,
-    });
-  };
-
-  const handleEatInventoryItem = async (item: InventoryItem) => {
-    const seq = ++eatLookupSeqRef.current;
-    const portion = normalizeInventoryPortion(item);
-    setEatTarget({
-      kind: 'direct-product',
-      productId: item.productId ?? null,
-      inventoryItemId: item.id,
-      productName: item.productName,
-      availableQuantity: item.quantity,
-      unit: item.unit || portion.unit,
-      caloriesPer100g: 0,
-      proteinPer100g: 0,
-      fatPer100g: 0,
-      carbsPer100g: 0,
-    });
-
-    try {
-      const matches = await ediensApi.products.search(item.productName, 1);
-      if (seq !== eatLookupSeqRef.current || matches.length === 0) return;
-      const best = matches[0];
-      setEatTarget((prev) => {
-        if (!prev || prev.inventoryItemId !== item.id) return prev;
-        return {
-          ...prev,
-          productId: prev.productId ?? best.id,
-          caloriesPer100g: best.caloriesPer100g,
-          proteinPer100g: best.proteinPer100g,
-          fatPer100g: best.fatPer100g,
-          carbsPer100g: best.carbsPer100g,
-        };
-      });
-    } catch {
-      // Non-blocking catalog enrichment
     }
   };
 
@@ -517,25 +373,6 @@ export function MacroTrackerView({ householdId, onShowToast }: MacroTrackerViewP
     }
   };
 
-  const handleQuickRepeatMeal = async (suggestion: FrequentMealSuggestion) => {
-    try {
-      await handleLogMeal({
-        mealType: suggestion.mealType,
-        productName: suggestion.productName,
-        quantity: suggestion.quantity,
-        unit: suggestion.unit,
-        calories: suggestion.calories,
-        protein: suggestion.protein,
-        fat: suggestion.fat,
-        carbs: suggestion.carbs,
-        idempotencyKey: generateUuid(),
-        loggedAt: new Date().toISOString(),
-      });
-    } catch {
-      // Error toast is already surfaced by handleLogMeal
-    }
-  };
-
   const handleRepeatLoggedMeal = (meal: MealLog | MealLogDetailDto) => {
     inventoryLookupSeqRef.current += 1;
     const firstItem = meal.items && meal.items.length > 0 ? meal.items[0] : null;
@@ -557,48 +394,24 @@ export function MacroTrackerView({ householdId, onShowToast }: MacroTrackerViewP
     });
   };
 
-  const handleQuickCustomEntry = (initialName?: string) => {
-    inventoryLookupSeqRef.current += 1;
-    triggerPrefill({
-      ...(initialName ? { productName: initialName, directMacros: null, per100g: null } : {}),
-      focusInput: true,
-      scrollIntoView: true,
-    });
-  };
-
   return (
     <div className="space-y-6 animate-fade-in">
       <MacroSummaryHero
         progress={progress}
         onOpenEditTargets={() => setIsEditModalOpen(true)}
-        onRefresh={handleManualRefresh}
-        isRefreshing={isRefreshing}
       />
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 lg:grid-rows-[auto_1fr] gap-6 items-start">
-        <div className="lg:col-span-7 lg:col-start-1 lg:row-start-1 min-w-0">
-          <FoodQuickSearchPanel
-            householdId={householdId}
-            onSelectCatalogProduct={handleSelectCatalogProduct}
-            onSelectInventoryItem={handleSelectInventoryItem}
-            onEatCatalogProduct={handleEatCatalogProduct}
-            onEatInventoryItem={handleEatInventoryItem}
-            onQuickCustomEntry={handleQuickCustomEntry}
-          />
-        </div>
-
-        <div className="lg:col-span-5 lg:col-start-8 lg:row-start-1 lg:row-span-2 lg:sticky lg:top-24 min-w-0">
-          <MealLogForm onLogMeal={handleLogMeal} prefill={prefill} />
-        </div>
-
-        <div className="lg:col-span-7 lg:col-start-1 lg:row-start-2 min-w-0">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="lg:col-span-7 min-w-0">
           <MealHistoryList
             meals={meals}
-            frequentMeals={frequentMeals}
             onDeleteMeal={handleDeleteMeal}
-            onQuickRepeatMeal={handleQuickRepeatMeal}
             onRepeatLoggedMeal={handleRepeatLoggedMeal}
           />
+        </div>
+
+        <div className="lg:col-span-5 lg:sticky lg:top-24 min-w-0">
+          <MealLogForm onLogMeal={handleLogMeal} prefill={prefill} />
         </div>
       </div>
 

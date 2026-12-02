@@ -45,27 +45,22 @@ export function PlannedMealsStrip({
   onRequestClearAll,
 }: PlannedMealsStripProps) {
   return (
-    <section className="space-y-4">
-      <div className="flex items-end justify-between gap-3">
-        <div>
-          <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-[#7E8B84]">
-            ПЛАН НА СЬОГОДНІ
-          </p>
-          <div className="mt-1 flex items-center gap-2">
-            {onToggleCollapse && (
-              <SectionCollapseToggle
-                isCollapsed={isCollapsed}
-                onToggle={onToggleCollapse}
-                label="Заплановані страви"
-              />
-            )}
-            <h2 className="text-lg font-semibold tracking-tight text-[#F3F6F4]">
-              Заплановані страви
-            </h2>
-            <Badge variant="secondary" className="font-mono text-[11px] tabular-nums">
-              {plannedRecipes.length}
-            </Badge>
-          </div>
+    <section className="space-y-2.5 sm:space-y-3.5">
+      <div className="flex items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2 min-w-0">
+          {onToggleCollapse && (
+            <SectionCollapseToggle
+              isCollapsed={isCollapsed}
+              onToggle={onToggleCollapse}
+              label="Заплановані страви"
+            />
+          )}
+          <h2 className="text-lg font-semibold tracking-tight text-[#F3F6F4] truncate">
+            Заплановані страви
+          </h2>
+          <Badge variant="secondary" className="font-mono text-[11px] tabular-nums shrink-0">
+            {plannedRecipes.length}
+          </Badge>
         </div>
 
         {!isCollapsed && plannedRecipes.length > 0 && (
@@ -74,7 +69,7 @@ export function PlannedMealsStrip({
             size="sm"
             icon={<Trash2 className="h-3.5 w-3.5 text-[#E85D5D]" />}
             onClick={onRequestClearAll}
-            className="text-xs text-[#8D9B93] hover:text-[#F3A2A2]"
+            className="text-xs text-[#8D9B93] hover:text-[#F3A2A2] shrink-0 h-8 px-2.5"
           >
             Очистити
           </Button>

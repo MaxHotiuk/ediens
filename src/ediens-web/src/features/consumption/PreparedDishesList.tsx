@@ -78,27 +78,22 @@ export function PreparedDishesList({
     .sort((a, b) => new Date(a.expiresAt).getTime() - new Date(b.expiresAt).getTime());
 
   return (
-    <section className="space-y-4">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-[#7E8B84]">
-            ПРИГОТОВАНО ЗАЗДАЛЕГІДЬ
-          </p>
-          <div className="mt-1 flex items-center gap-2">
-            {onToggleCollapse && (
-              <SectionCollapseToggle
-                isCollapsed={isCollapsed}
-                onToggle={onToggleCollapse}
-                label="Готові страви"
-              />
-            )}
-            <h2 className="text-lg font-semibold tracking-tight text-[#F3F6F4]">
-              Готові страви
-            </h2>
-            <Badge variant="secondary" className="font-mono text-[11px] tabular-nums">
-              {activeDishes.length}
-            </Badge>
-          </div>
+    <section className="space-y-2.5 sm:space-y-3.5">
+      <div className="flex items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2 min-w-0">
+          {onToggleCollapse && (
+            <SectionCollapseToggle
+              isCollapsed={isCollapsed}
+              onToggle={onToggleCollapse}
+              label="Готові страви"
+            />
+          )}
+          <h2 className="text-lg font-semibold tracking-tight text-[#F3F6F4] truncate">
+            Готові страви
+          </h2>
+          <Badge variant="secondary" className="font-mono text-[11px] tabular-nums shrink-0">
+            {activeDishes.length}
+          </Badge>
         </div>
 
         <Button
@@ -106,7 +101,7 @@ export function PreparedDishesList({
           size="sm"
           icon={<Apple className="h-3.5 w-3.5 text-[#52D6A8]" />}
           onClick={onOpenDirectProductPicker}
-          className="text-xs"
+          className="text-xs shrink-0 h-8 sm:h-9 px-2.5 sm:px-3"
         >
           Зʼїсти продукт
         </Button>

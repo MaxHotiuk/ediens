@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   InventoryItem,
   StorageLocation,
@@ -24,8 +24,8 @@ import {
   Refrigerator,
   Archive,
   Snowflake,
-  RefreshCw,
   ArrowUpDown,
+  Check,
 } from 'lucide-react';
 
 export interface InventoryDashboardProps {
@@ -423,47 +423,125 @@ export function InventoryDashboard({ householdId, onShowToast }: InventoryDashbo
     [resolveHouseholdId, onShowToast, notifyInventoryUpdated, loadItems]
   );
 
-  const cycleSortBy = () => {
-    const idx = SORT_ORDER.indexOf(sortBy);
-    setSortBy(SORT_ORDER[(idx + 1) % SORT_ORDER.length]);
-  };
+  const [openPopover, setOpenPopover] = useState<'location' | 'freshness' | 'sort' | null>(null);
+  const popoverContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!openPopover) return;
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (
+        popoverContainerRef.current &&
+        !popoverContainerRef.current.contains(event.target as Node)
+      ) {
+        setOpenPopover(null);
+      }
+    };
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpenPopover(null);
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [openPopover]);
+
+  const locationOptions = [
+    {
+      id: 'All' as const,
+      label: 'Усі локації',
+      icon: <LayoutGrid className="h-4 w-4" />,
+      count: locationCounts.All,
+    },
+    {
+      id: 'Fridge' as const,
+      label: 'Холодильник',
+      icon: <Refrigerator className="h-4 w-4" />,
+      count: locationCounts.Fridge,
+    },
+    {
+      id: 'Freezer' as const,
+      label: 'Морозилка',
+      icon: <Snowflake className="h-4 w-4" />,
+      count: locationCounts.Freezer,
+    },
+    {
+      id: 'Pantry' as const,
+      label: 'Комора',
+      icon: <Archive className="h-4 w-4" />,
+      count: locationCounts.Pantry,
+    },
+  ];
+
+  const freshnessOptions = [
+    {
+      id: 'ALL' as const,
+      label: 'Усі статуси',
+      count: items.length,
+      dotColor: 'bg-[#8D9B93]',
+    },
+    {
+      id: 'CRITICAL' as const,
+      label: 'Критичні',
+      count: freshnessCounts.CRITICAL,
+      dotColor: 'bg-[#E85D5D]',
+    },
+    {
+      id: 'EXPIRING_SOON' as const,
+      label: 'Спливають',
+      count: freshnessCounts.EXPIRING_SOON,
+      dotColor: 'bg-[#EAB34B]',
+    },
+    {
+      id: 'FRESH' as const,
+      label: 'Свіжі',
+      count: freshnessCounts.FRESH,
+      dotColor: 'bg-[#52D6A8]',
+    },
+    {
+      id: 'EXPIRED' as const,
+      label: 'Прострочені',
+      count: freshnessCounts.EXPIRED,
+      dotColor: 'bg-[#7E8B84]',
+    },
+  ];
+
+  const activeLocationOption =
+    locationOptions.find((opt) => opt.id === selectedLocation) ?? locationOptions[0];
+  const activeFreshnessOption =
+    freshnessOptions.find((opt) => opt.id === freshnessFilter) ?? freshnessOptions[0];
 
   return (
-    <div className="space-y-5 animate-fade-in">
+    <div className="space-y-3.5 sm:space-y-5 animate-fade-in">
       {/* Header & Primary Action */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-[#F3F6F4]">Запаси</h1>
-          <p className="text-xs text-[#8D9B93] mt-0.5">
-            Холодильник, морозилка та комора з контролем свіжості.
-          </p>
-        </div>
+      <div className="flex items-center justify-between gap-3">
+        <h1 className="text-2xl font-bold tracking-tight text-[#F3F6F4]">Запаси</h1>
 
-        <div className="flex items-center gap-2">
-          <Button
-            variant="secondary"
-            size="icon"
-            onClick={() => loadItems()}
-            disabled={isLoading}
-            aria-label="Оновити запаси"
-            title="Оновити"
-            className="h-10 w-10"
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setIsAddModalOpen(true)}
+            aria-label="Додати продукт"
+            title="Додати продукт"
+            className="sm:hidden h-9 w-9 rounded-full bg-[#C8F560] text-[#0A0D0B] flex items-center justify-center shadow-[0_6px_20px_rgba(200,245,96,0.22)] active:scale-95 transition-transform"
           >
-            <RefreshCw className={cn('h-4 w-4 text-[#A8B5AE]', isLoading && 'animate-spin')} />
-          </Button>
+            <Plus className="h-4 w-4 stroke-[2.5]" />
+          </button>
 
           <Button
             variant="primary"
             size="md"
             icon={<Plus className="h-4 w-4 stroke-[2.5]" />}
             onClick={() => setIsAddModalOpen(true)}
+            className="hidden sm:inline-flex"
           >
             Додати продукт
           </Button>
         </div>
       </div>
 
-      {/* Single-Row Compact Toolbar: Search (Left) + Icon-Only Filters & Sort (Right) */}
+      {/* Single-Row Compact Toolbar: Search (Left) + 3 Popover Circles (< lg) / Inline Filters (lg+) */}
       <div className="flex items-center gap-2 min-w-0">
         <div className="flex-1 min-w-0">
           <PillSearchInput
@@ -471,138 +549,170 @@ export function InventoryDashboard({ householdId, onShowToast }: InventoryDashbo
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             aria-label="Пошук у запасах"
+            className="h-9 sm:h-10 text-xs sm:text-sm"
           />
         </div>
 
-        <div className="flex items-center gap-1 shrink-0 overflow-x-auto no-scrollbar">
-          {/* Storage Location Icon-Only Buttons */}
-          {(
-            [
-              {
-                id: 'All',
-                label: 'Усі локації',
-                icon: <LayoutGrid className="h-4 w-4" />,
-                count: locationCounts.All,
-              },
-              {
-                id: 'Fridge',
-                label: 'Холодильник',
-                icon: <Refrigerator className="h-4 w-4" />,
-                count: locationCounts.Fridge,
-              },
-              {
-                id: 'Freezer',
-                label: 'Морозилка',
-                icon: <Snowflake className="h-4 w-4" />,
-                count: locationCounts.Freezer,
-              },
-              {
-                id: 'Pantry',
-                label: 'Комора',
-                icon: <Archive className="h-4 w-4" />,
-                count: locationCounts.Pantry,
-              },
-            ] as const
-          ).map((loc) => {
-            const isActive = selectedLocation === loc.id;
-            const labelWithCount = `${loc.label} (${loc.count})`;
-            return (
-              <button
-                key={loc.id}
-                type="button"
-                onClick={() => setSelectedLocation(loc.id)}
-                aria-label={labelWithCount}
-                title={labelWithCount}
-                aria-pressed={isActive}
-                className={cn(
-                  'h-9 w-9 rounded-full flex items-center justify-center border transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#52D6A8]/50',
-                  isActive
-                    ? 'bg-[#C8F560]/15 border-[#C8F560]/40 text-[#C8F560]'
-                    : 'bg-[#141916] border-white/[0.08] text-[#8D9B93] hover:text-[#F3F6F4] hover:border-white/[0.14]'
-                )}
-              >
-                {loc.icon}
-              </button>
-            );
-          })}
-
-          <span className="h-5 w-px bg-white/[0.08] mx-0.5 shrink-0" aria-hidden="true" />
-
-          {/* Freshness Colored-Dot Icon-Only Buttons */}
-          {(
-            [
-              {
-                id: 'CRITICAL',
-                label: 'Критичні',
-                count: freshnessCounts.CRITICAL,
-                dotColor: 'bg-[#E85D5D]',
-              },
-              {
-                id: 'EXPIRING_SOON',
-                label: 'Спливають',
-                count: freshnessCounts.EXPIRING_SOON,
-                dotColor: 'bg-[#EAB34B]',
-              },
-              {
-                id: 'FRESH',
-                label: 'Свіжі',
-                count: freshnessCounts.FRESH,
-                dotColor: 'bg-[#52D6A8]',
-              },
-              {
-                id: 'EXPIRED',
-                label: 'Прострочені',
-                count: freshnessCounts.EXPIRED,
-                dotColor: 'bg-[#7E8B84]',
-              },
-            ] as const
-          ).map((pill) => {
-            const isActive = freshnessFilter === pill.id;
-            const labelWithCount = `${pill.label} (${pill.count})`;
-            return (
-              <button
-                key={pill.id}
-                type="button"
-                onClick={() => setFreshnessFilter(isActive ? 'ALL' : pill.id)}
-                aria-label={labelWithCount}
-                title={labelWithCount}
-                aria-pressed={isActive}
-                className={cn(
-                  'h-9 w-9 rounded-full flex items-center justify-center border transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#52D6A8]/50',
-                  isActive
-                    ? 'bg-[#C8F560]/15 border-[#C8F560]/40'
-                    : 'bg-[#141916] border-white/[0.08] hover:border-white/[0.14]'
-                )}
-              >
-                <span
-                  className={cn(
-                    'h-2.5 w-2.5 rounded-full',
-                    pill.dotColor,
-                    isActive && 'ring-2 ring-white/30'
-                  )}
-                  aria-hidden="true"
-                />
-              </button>
-            );
-          })}
-
-          <span className="h-5 w-px bg-white/[0.08] mx-0.5 shrink-0" aria-hidden="true" />
-
-          {/* Compact Icon-Only Sort Cycle Button */}
+        {/* 3 Circular Popover Triggers (All Screen Sizes) */}
+        <div ref={popoverContainerRef} className="relative flex items-center gap-1.5 shrink-0">
+          {/* 1. Storage Location Filter Circle */}
           <button
             type="button"
-            onClick={cycleSortBy}
+            onClick={() => setOpenPopover((prev) => (prev === 'location' ? null : 'location'))}
+            aria-label={`Локація: ${activeLocationOption.label}`}
+            aria-expanded={openPopover === 'location'}
+            title={`Локація: ${activeLocationOption.label}`}
+            className={cn(
+              'relative h-9 w-9 rounded-full flex items-center justify-center border transition-colors shrink-0',
+              selectedLocation !== 'All' || openPopover === 'location'
+                ? 'bg-[#C8F560]/15 border-[#C8F560]/45 text-[#C8F560]'
+                : 'bg-[#141916] border-white/[0.08] text-[#8D9B93] hover:text-[#F3F6F4]'
+            )}
+          >
+            {activeLocationOption.icon}
+            {selectedLocation !== 'All' && (
+              <span
+                className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-[#C8F560] ring-2 ring-[#0A0D0B]"
+                aria-hidden="true"
+              />
+            )}
+          </button>
+
+          {/* 2. Freshness Status Filter Circle */}
+          <button
+            type="button"
+            onClick={() => setOpenPopover((prev) => (prev === 'freshness' ? null : 'freshness'))}
+            aria-label={`Свіжість: ${activeFreshnessOption.label}`}
+            aria-expanded={openPopover === 'freshness'}
+            title={`Свіжість: ${activeFreshnessOption.label}`}
+            className={cn(
+              'relative h-9 w-9 rounded-full flex items-center justify-center border transition-colors shrink-0',
+              freshnessFilter !== 'ALL' || openPopover === 'freshness'
+                ? 'bg-[#C8F560]/15 border-[#C8F560]/45'
+                : 'bg-[#141916] border-white/[0.08]'
+            )}
+          >
+            <span
+              className={cn('h-3 w-3 rounded-full', activeFreshnessOption.dotColor)}
+              aria-hidden="true"
+            />
+            {freshnessFilter !== 'ALL' && (
+              <span
+                className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-[#C8F560] ring-2 ring-[#0A0D0B]"
+                aria-hidden="true"
+              />
+            )}
+          </button>
+
+          {/* 3. Sort Circle */}
+          <button
+            type="button"
+            onClick={() => setOpenPopover((prev) => (prev === 'sort' ? null : 'sort'))}
             aria-label={`Сортування: ${SORT_LABELS[sortBy]}`}
+            aria-expanded={openPopover === 'sort'}
             title={`Сортування: ${SORT_LABELS[sortBy]}`}
             className={cn(
-              'h-9 w-9 rounded-full flex items-center justify-center border transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#52D6A8]/50',
-              sortBy !== 'EXPIRY'
-                ? 'bg-[#C8F560]/15 border-[#C8F560]/40 text-[#C8F560]'
-                : 'bg-[#141916] border-white/[0.08] text-[#8D9B93] hover:text-[#F3F6F4] hover:border-white/[0.14]'
+              'relative h-9 w-9 rounded-full flex items-center justify-center border transition-colors shrink-0',
+              sortBy !== 'EXPIRY' || openPopover === 'sort'
+                ? 'bg-[#C8F560]/15 border-[#C8F560]/45 text-[#C8F560]'
+                : 'bg-[#141916] border-white/[0.08] text-[#8D9B93] hover:text-[#F3F6F4]'
             )}
           >
             <ArrowUpDown className="h-4 w-4" />
+            {sortBy !== 'EXPIRY' && (
+              <span
+                className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-[#C8F560] ring-2 ring-[#0A0D0B]"
+                aria-hidden="true"
+              />
+            )}
           </button>
+
+          {/* Popover Menu */}
+          {openPopover && (
+            <div className="absolute right-0 top-11 z-40 w-52 rounded-2xl border border-white/[0.10] bg-[#181E1B]/95 backdrop-blur-xl p-1.5 shadow-[0_20px_50px_rgba(0,0,0,0.85)]">
+              {openPopover === 'location' &&
+                locationOptions.map((loc) => {
+                  const isActive = selectedLocation === loc.id;
+                  return (
+                    <button
+                      key={loc.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedLocation(loc.id);
+                        setOpenPopover(null);
+                      }}
+                      className={cn(
+                        'w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-xs transition-colors',
+                        isActive
+                          ? 'bg-[#C8F560]/15 text-[#C8F560] font-medium'
+                          : 'text-[#DDE4E0] hover:bg-white/[0.05]'
+                      )}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        {loc.icon}
+                        <span className="truncate">{loc.label}</span>
+                      </span>
+                      <span className="text-[11px] font-mono text-[#7E8B84] shrink-0">
+                        {loc.count}
+                      </span>
+                    </button>
+                  );
+                })}
+
+              {openPopover === 'freshness' &&
+                freshnessOptions.map((opt) => {
+                  const isActive = freshnessFilter === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setFreshnessFilter(opt.id);
+                        setOpenPopover(null);
+                      }}
+                      className={cn(
+                        'w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-xs transition-colors',
+                        isActive
+                          ? 'bg-[#C8F560]/15 text-[#C8F560] font-medium'
+                          : 'text-[#DDE4E0] hover:bg-white/[0.05]'
+                      )}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span className={cn('h-2.5 w-2.5 rounded-full shrink-0', opt.dotColor)} />
+                        <span className="truncate">{opt.label}</span>
+                      </span>
+                      <span className="text-[11px] font-mono text-[#7E8B84] shrink-0">
+                        {opt.count}
+                      </span>
+                    </button>
+                  );
+                })}
+
+              {openPopover === 'sort' &&
+                SORT_ORDER.map((option) => {
+                  const isActive = sortBy === option;
+                  return (
+                    <button
+                      key={option}
+                      type="button"
+                      onClick={() => {
+                        setSortBy(option);
+                        setOpenPopover(null);
+                      }}
+                      className={cn(
+                        'w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-xs transition-colors',
+                        isActive
+                          ? 'bg-[#C8F560]/15 text-[#C8F560] font-medium'
+                          : 'text-[#DDE4E0] hover:bg-white/[0.05]'
+                      )}
+                    >
+                      <span className="truncate">{SORT_LABELS[option]}</span>
+                      {isActive && <Check className="h-3.5 w-3.5 shrink-0" />}
+                    </button>
+                  );
+                })}
+            </div>
+          )}
         </div>
       </div>
 

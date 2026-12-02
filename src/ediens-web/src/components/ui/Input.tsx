@@ -1,6 +1,6 @@
-import React, { forwardRef } from 'react';
+import React, { forwardRef, useEffect, useMemo, useRef, useState } from 'react';
 import { cn } from '../../lib/utils';
-import { AlertCircle, ChevronDown, Search } from 'lucide-react';
+import { AlertCircle, Check, ChevronDown, Search } from 'lucide-react';
 
 export interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
   error?: string | boolean;
@@ -74,31 +74,162 @@ export interface SelectProps extends React.SelectHTMLAttributes<HTMLSelectElemen
   pill?: boolean;
 }
 
+interface ParsedSelectOption {
+  value: string;
+  label: React.ReactNode;
+  disabled?: boolean;
+}
+
+function extractSelectOptions(children: React.ReactNode): ParsedSelectOption[] {
+  const result: ParsedSelectOption[] = [];
+  React.Children.forEach(children, (child) => {
+    if (!React.isValidElement(child)) return;
+    if (child.type === React.Fragment) {
+      result.push(
+        ...extractSelectOptions((child.props as { children?: React.ReactNode }).children)
+      );
+      return;
+    }
+    if (child.type === 'option') {
+      const optionProps = child.props as React.OptionHTMLAttributes<HTMLOptionElement>;
+      const rawValue =
+        optionProps.value !== undefined
+          ? String(optionProps.value)
+          : typeof optionProps.children === 'string'
+            ? optionProps.children
+            : '';
+      result.push({
+        value: rawValue,
+        label: optionProps.children ?? rawValue,
+        disabled: optionProps.disabled,
+      });
+    }
+  });
+  return result;
+}
+
 /**
- * Dark obsidian select dropdown matching Input styling.
+ * Dark obsidian custom popover select dropdown matching Input styling.
  */
-export const Select = forwardRef<HTMLSelectElement, SelectProps>(
-  ({ className, error, pill = false, children, ...props }, ref) => {
+export const Select = forwardRef<HTMLButtonElement, SelectProps>(
+  (
+    {
+      className,
+      error,
+      pill = false,
+      children,
+      value,
+      defaultValue,
+      onChange,
+      disabled,
+      id,
+      name,
+      'aria-label': ariaLabel,
+    },
+    ref
+  ) => {
     const hasError = Boolean(error);
+    const options = useMemo(() => extractSelectOptions(children), [children]);
+    const [uncontrolledValue, setUncontrolledValue] = useState<string>(() =>
+      defaultValue !== undefined ? String(defaultValue) : options[0]?.value ?? ''
+    );
+    const [isOpen, setIsOpen] = useState(false);
+    const containerRef = useRef<HTMLDivElement>(null);
+
+    const currentValue = value !== undefined ? String(value) : uncontrolledValue;
+    const selectedOption =
+      options.find((opt) => opt.value === currentValue) ?? options[0] ?? null;
+
+    useEffect(() => {
+      if (!isOpen) return;
+      const handleOutsideClick = (event: MouseEvent) => {
+        if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+          setIsOpen(false);
+        }
+      };
+      const handleEscape = (event: KeyboardEvent) => {
+        if (event.key === 'Escape') setIsOpen(false);
+      };
+      document.addEventListener('mousedown', handleOutsideClick);
+      document.addEventListener('keydown', handleEscape);
+      return () => {
+        document.removeEventListener('mousedown', handleOutsideClick);
+        document.removeEventListener('keydown', handleEscape);
+      };
+    }, [isOpen]);
+
+    const handleSelect = (nextValue: string) => {
+      if (value === undefined) {
+        setUncontrolledValue(nextValue);
+      }
+      if (onChange) {
+        const syntheticEvent = {
+          target: { value: nextValue, name: name ?? '' },
+          currentTarget: { value: nextValue, name: name ?? '' },
+        } as unknown as React.ChangeEvent<HTMLSelectElement>;
+        onChange(syntheticEvent);
+      }
+      setIsOpen(false);
+    };
 
     return (
-      <div className="relative flex items-center w-full">
-        <select
+      <div ref={containerRef} className="relative w-full">
+        <button
           ref={ref}
+          id={id}
+          type="button"
+          disabled={disabled}
+          aria-label={ariaLabel}
+          aria-haspopup="listbox"
+          aria-expanded={isOpen}
+          onClick={() => !disabled && setIsOpen((prev) => !prev)}
           className={cn(
-            'w-full appearance-none bg-[#151A17] border pl-4 pr-10 py-2.5 text-sm text-[#F3F6F4] outline-none transition-all duration-150 disabled:opacity-50 cursor-pointer',
+            'w-full flex items-center justify-between gap-2 bg-[#151A17] border pl-4 pr-3 py-2.5 text-sm text-[#F3F6F4] outline-none transition-all duration-150 disabled:opacity-50 cursor-pointer text-left',
             pill ? 'rounded-full' : 'rounded-2xl',
             fieldStateClasses(hasError),
+            isOpen && 'border-[#52D6A8]/50 ring-2 ring-[#52D6A8]/15',
             className
           )}
-          {...props}
         >
-          {children}
-        </select>
-        <ChevronDown
-          className="h-4 w-4 text-[#7E8B84] pointer-events-none absolute right-3.5"
-          aria-hidden="true"
-        />
+          <span className="truncate">{selectedOption?.label ?? ''}</span>
+          <ChevronDown
+            className={cn(
+              'h-4 w-4 text-[#7E8B84] shrink-0 transition-transform duration-150',
+              isOpen && 'rotate-180 text-[#C8F560]'
+            )}
+            aria-hidden="true"
+          />
+        </button>
+
+        {isOpen && (
+          <div
+            role="listbox"
+            className="absolute left-0 right-0 top-full mt-1.5 z-50 min-w-[140px] max-h-60 overflow-y-auto rounded-2xl border border-white/[0.10] bg-[#181E1B]/95 backdrop-blur-xl p-1.5 shadow-[0_20px_50px_rgba(0,0,0,0.85)]"
+          >
+            {options.map((opt) => {
+              const isSelected = opt.value === currentValue;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  disabled={opt.disabled}
+                  onClick={() => !opt.disabled && handleSelect(opt.value)}
+                  className={cn(
+                    'w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-xs text-left transition-colors disabled:opacity-40',
+                    isSelected
+                      ? 'bg-[#C8F560]/15 text-[#C8F560] font-medium'
+                      : 'text-[#DDE4E0] hover:bg-white/[0.05]'
+                  )}
+                >
+                  <span className="truncate">{opt.label}</span>
+                  {isSelected && <Check className="h-3.5 w-3.5 shrink-0" />}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
     );
   }

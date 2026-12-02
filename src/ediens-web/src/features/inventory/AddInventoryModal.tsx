@@ -2,17 +2,21 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Modal } from '../../components/ui/Modal';
 import { Button } from '../../components/ui/Button';
 import { FilterChip } from '../../components/ui/Badge';
+import { cn } from '../../lib/utils';
 import { Input, Select, FormField, FormLabel, FormError } from '../../components/ui/Input';
+import { QuantityStepper } from '../../components/ui/QuantityStepper';
 import {
   StorageLocation,
-  MeasurementUnit,
+  ShoppingMeasurementUnit,
   CreateInventoryItemRequest,
   ProductCatalogItem,
 } from '../../types/api';
 import { ediensApi, getActiveHouseholdId, EdiensApiError } from '../../api/client';
 import {
+  ALL_UNIT_OPTIONS,
   getSmartStorageDefaults,
   inferDefaultUnit,
+  toCanonicalMeasurement,
   toEndOfDayUtcIso,
 } from '../../lib/storageHeuristics';
 import {
@@ -63,7 +67,7 @@ export function AddInventoryModal({ isOpen, householdId, onClose, onAdd }: AddIn
   const [macrosFromCatalog, setMacrosFromCatalog] = useState(false);
   const [location, setLocation] = useState<StorageLocation>('Fridge');
   const [quantity, setQuantity] = useState<string>('500');
-  const [unit, setUnit] = useState<MeasurementUnit>('g');
+  const [unit, setUnit] = useState<ShoppingMeasurementUnit>('g');
   const [expiresAtDate, setExpiresAtDate] = useState<string>(() => addDaysFromTodayStr(7));
 
   const [errorName, setErrorName] = useState<string | null>(null);
@@ -324,13 +328,14 @@ export function AddInventoryModal({ isOpen, householdId, onClose, onAdd }: AddIn
 
     setIsSubmitting(true);
     try {
+      const canonical = toCanonicalMeasurement(qty, unit);
       await onAdd({
         householdId: activeHouseholdId,
         productId: productId || null,
         productName: productName.trim(),
         location,
-        quantity: qty,
-        unit,
+        quantity: canonical.quantity,
+        unit: canonical.unit,
         expiresAt,
         ...macroPayload,
         barcode: barcode.trim() || undefined,
@@ -662,48 +667,55 @@ export function AddInventoryModal({ isOpen, householdId, onClose, onAdd }: AddIn
         </div>
 
         {/* Storage Location Selector */}
-        <FormField>
-          <FormLabel>Локація зберігання</FormLabel>
-          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+        <div className="flex items-center justify-between gap-3">
+          <FormLabel className="mb-0">Локація зберігання</FormLabel>
+          <div className="flex items-center gap-1.5 shrink-0">
             {(
               [
-                { id: 'Fridge', label: 'Холодильник', icon: <Refrigerator className="h-3.5 w-3.5" /> },
-                { id: 'Freezer', label: 'Морозилка', icon: <Snowflake className="h-3.5 w-3.5" /> },
-                { id: 'Pantry', label: 'Комора', icon: <Archive className="h-3.5 w-3.5" /> },
+                { id: 'Fridge', label: 'Холодильник', icon: <Refrigerator className="h-4 w-4" /> },
+                { id: 'Freezer', label: 'Морозилка', icon: <Snowflake className="h-4 w-4" /> },
+                { id: 'Pantry', label: 'Комора', icon: <Archive className="h-4 w-4" /> },
               ] as const
-            ).map((loc) => (
-              <FilterChip
-                key={loc.id}
-                active={location === loc.id}
-                icon={loc.icon}
-                onClick={() => setLocation(loc.id)}
-              >
-                {loc.label}
-              </FilterChip>
-            ))}
+            ).map((loc) => {
+              const isActive = location === loc.id;
+              return (
+                <button
+                  key={loc.id}
+                  type="button"
+                  onClick={() => setLocation(loc.id)}
+                  aria-label={loc.label}
+                  title={loc.label}
+                  aria-pressed={isActive}
+                  className={cn(
+                    'h-9 w-9 rounded-full flex items-center justify-center border transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#52D6A8]/50',
+                    isActive
+                      ? 'bg-[#C8F560]/15 border-[#C8F560]/45 text-[#C8F560]'
+                      : 'bg-[#151A17] border-white/[0.08] text-[#8D9B93] hover:text-[#F3F6F4] hover:border-white/[0.14]'
+                  )}
+                >
+                  {loc.icon}
+                </button>
+              );
+            })}
           </div>
-        </FormField>
+        </div>
 
         {/* Quantity & Unit */}
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-[1fr_132px] gap-3">
           <FormField>
             <FormLabel htmlFor="quantity" required>
               Кількість
             </FormLabel>
-            <Input
+            <QuantityStepper
               id="quantity"
-              pill
-              type="number"
-              step="any"
-              min="0.01"
+              unit={unit}
               value={quantity}
-              onChange={(e) => {
-                setQuantity(e.target.value);
+              onChange={(val) => {
+                setQuantity(val);
                 if (errorQuantity) setErrorQuantity(null);
                 if (submitError) setSubmitError(null);
               }}
               error={Boolean(errorQuantity)}
-              className="font-mono"
             />
             <FormError message={errorQuantity} />
           </FormField>
@@ -714,11 +726,23 @@ export function AddInventoryModal({ isOpen, householdId, onClose, onAdd }: AddIn
               id="unit"
               pill
               value={unit}
-              onChange={(e) => setUnit(e.target.value as MeasurementUnit)}
+              onChange={(e) => {
+                const nextUnit = e.target.value as ShoppingMeasurementUnit;
+                const wasLarge = unit === 'g' || unit === 'ml';
+                const isLarge = nextUnit === 'g' || nextUnit === 'ml';
+                if (!wasLarge && isLarge && quantity === '1') {
+                  setQuantity('100');
+                } else if (wasLarge && !isLarge && quantity === '100') {
+                  setQuantity('1');
+                }
+                setUnit(nextUnit);
+              }}
             >
-              <option value="g">грами (г)</option>
-              <option value="ml">мілілітри (мл)</option>
-              <option value="pcs">штуки (шт)</option>
+              {ALL_UNIT_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.fullLabel}
+                </option>
+              ))}
             </Select>
           </FormField>
         </div>
