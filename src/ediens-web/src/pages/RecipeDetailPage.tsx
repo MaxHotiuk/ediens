@@ -535,7 +535,7 @@ export function RecipeDetailPage({
   const isAllAvailable = missingCount === 0;
 
   return (
-    <div className="mx-auto max-w-4xl pb-[calc(7.5rem+env(safe-area-inset-bottom))] sm:pb-24 space-y-6 animate-fade-in">
+    <div className="mx-auto max-w-4xl pb-[calc(10rem+env(safe-area-inset-bottom))] sm:pb-24 space-y-6 animate-fade-in">
       {/* Compact Top Navigation & Action Bar */}
       <RecipeHero
         title={recipe.title}
