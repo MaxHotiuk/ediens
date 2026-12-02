@@ -668,6 +668,9 @@ export function RecipeDetailPage({
         </div>
       </div>
 
+      {/* Explicit bottom spacer so the fixed action bar never overlaps instructions */}
+      <div className="h-40 sm:h-24 shrink-0" aria-hidden="true" />
+
       {/* Fixed Bottom Action Bar: Primary "Зʼїсти" + Secondary "Приготувати заготовку" */}
       <div className="fixed inset-x-0 bottom-0 z-30 lg:pl-72 px-4 sm:px-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 bg-gradient-to-t from-[#0A0D0B] via-[#0A0D0B]/95 to-transparent pointer-events-none">
         <div className="mx-auto max-w-4xl pointer-events-auto flex flex-col gap-2 rounded-[28px] border border-white/[0.08] bg-[#141916]/95 p-2 shadow-[0_-12px_40px_rgba(0,0,0,0.75)] backdrop-blur-xl sm:flex-row">
