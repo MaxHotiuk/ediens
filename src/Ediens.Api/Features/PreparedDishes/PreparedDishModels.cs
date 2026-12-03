@@ -7,11 +7,12 @@ public record PreparedDishUsedIngredientDto(
     [property: JsonPropertyName("recipeIngredientId")] Guid RecipeIngredientId,
     [property: JsonPropertyName("productId")] Guid ProductId,
     [property: JsonPropertyName("productName")] string ProductName,
-    [property: JsonPropertyName("quantity")] decimal Quantity,
+    [property: JsonPropertyName("quantity")] decimal? Quantity,
     [property: JsonPropertyName("unit")] string Unit,
     [property: JsonPropertyName("isOptional")] bool IsOptional,
     [property: JsonPropertyName("isVariant")] bool IsVariant,
-    [property: JsonPropertyName("optionGroupKey")] string? OptionGroupKey
+    [property: JsonPropertyName("optionGroupKey")] string? OptionGroupKey,
+    [property: JsonPropertyName("isUnmeasured")] bool IsUnmeasured = false
 );
 
 public record PreparedDishDto(

@@ -8,6 +8,7 @@ import {
   RefreshCw,
   ScanBarcode,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
 import { ediensApi, EdiensApiError } from '../../api/client';
@@ -16,6 +17,7 @@ import { Button } from '../../components/ui/Button';
 import { FilterChip } from '../../components/ui/Badge';
 import { PillSearchInput } from '../../components/ui/Input';
 import { Card, CardContent } from '../../components/ui/Card';
+import { Modal } from '../../components/ui/Modal';
 import { ProductFormModal } from './ProductFormModal';
 
 export interface ProductsCatalogViewProps {
@@ -49,6 +51,20 @@ function formatMacro(val: number): string {
   return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
 }
 
+async function deleteProductById(id: string): Promise<void> {
+  const productsApi = ediensApi.products as typeof ediensApi.products & {
+    delete?: (productId: string) => Promise<void>;
+    deleteProduct?: (productId: string) => Promise<void>;
+  };
+  if (typeof productsApi.delete === 'function') {
+    await productsApi.delete(id);
+  } else if (typeof productsApi.deleteProduct === 'function') {
+    await productsApi.deleteProduct(id);
+  } else {
+    await ediensApi.client.delete(`/products/${id}`);
+  }
+}
+
 export function ProductsCatalogView({ onShowToast }: ProductsCatalogViewProps) {
   const [products, setProducts] = useState<ProductCatalogItem[]>([]);
   const [totalCount, setTotalCount] = useState(0);
@@ -61,6 +77,8 @@ export function ProductsCatalogView({ onShowToast }: ProductsCatalogViewProps) {
 
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<ProductCatalogItem | null>(null);
+  const [deletingProduct, setDeletingProduct] = useState<ProductCatalogItem | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   const loadProducts = useCallback(
     async (sort: ProductSortBy) => {
@@ -163,6 +181,36 @@ export function ProductsCatalogView({ onShowToast }: ProductsCatalogViewProps) {
       `«${saved.name}» · ${Math.round(saved.caloriesPer100g)} ккал / 100 г`,
       'success'
     );
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deletingProduct) return;
+    const target = deletingProduct;
+    setIsDeleting(true);
+    try {
+      await deleteProductById(target.id);
+      setProducts((prev) => prev.filter((p) => p.id !== target.id));
+      setTotalCount((c) => Math.max(0, c - 1));
+      setDeletingProduct(null);
+      onShowToast('Продукт видалено', `«${target.name}» видалено з каталогу.`, 'info');
+    } catch (err: unknown) {
+      if (err instanceof EdiensApiError && err.status === 409) {
+        setDeletingProduct(null);
+        onShowToast(
+          err.problem?.title || 'Неможливо видалити продукт',
+          err.problem?.detail || err.message || 'Продукт використовується і не може бути видалений.',
+          'error'
+        );
+      } else {
+        const msg =
+          err instanceof EdiensApiError
+            ? err.problem?.detail || err.message
+            : 'Не вдалося видалити продукт';
+        onShowToast('Помилка видалення', msg, 'error');
+      }
+    } finally {
+      setIsDeleting(false);
+    }
   };
 
   return (
@@ -421,18 +469,33 @@ export function ProductsCatalogView({ onShowToast }: ProductsCatalogViewProps) {
                       <div className="text-[10px] text-[#7E8B84] mt-0.5">ккал/100г</div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleOpenEdit(product);
-                      }}
-                      aria-label={`Редагувати ${product.name}`}
-                      title="Редагувати продукт"
-                      className="h-9 w-9 rounded-full border border-white/[0.07] bg-[#181E1B] text-[#9AA8A0] group-hover:text-[#F3F6F4] group-hover:border-[#C8F560]/35 flex items-center justify-center transition-colors shrink-0"
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleOpenEdit(product);
+                        }}
+                        aria-label={`Редагувати ${product.name}`}
+                        title="Редагувати продукт"
+                        className="h-9 w-9 rounded-full border border-white/[0.07] bg-[#181E1B] text-[#9AA8A0] group-hover:text-[#F3F6F4] group-hover:border-[#C8F560]/35 flex items-center justify-center transition-colors shrink-0"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDeletingProduct(product);
+                        }}
+                        aria-label={`Видалити ${product.name}`}
+                        title="Видалити продукт"
+                        className="h-9 w-9 rounded-full border border-white/[0.07] bg-[#181E1B] text-[#9AA8A0] hover:text-[#F3A2A2] hover:border-[#E85D5D]/35 hover:bg-[#E85D5D]/10 flex items-center justify-center transition-colors shrink-0"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -497,6 +560,42 @@ export function ProductsCatalogView({ onShowToast }: ProductsCatalogViewProps) {
         }}
         onSaved={handleProductSaved}
       />
+
+      <Modal
+        isOpen={Boolean(deletingProduct)}
+        onClose={() => {
+          if (!isDeleting) setDeletingProduct(null);
+        }}
+        title="Видалити продукт?"
+        description={
+          deletingProduct
+            ? `Ви впевнені, що хочете видалити «${deletingProduct.name}» з каталогу?`
+            : undefined
+        }
+        maxWidth="sm"
+      >
+        <div className="flex items-center justify-end gap-2.5 pt-2">
+          <Button
+            type="button"
+            variant="secondary"
+            size="md"
+            disabled={isDeleting}
+            onClick={() => setDeletingProduct(null)}
+          >
+            Скасувати
+          </Button>
+          <Button
+            type="button"
+            variant="danger"
+            size="md"
+            loading={isDeleting}
+            icon={<Trash2 className="h-4 w-4" />}
+            onClick={handleConfirmDelete}
+          >
+            {isDeleting ? 'Видалення...' : 'Видалити'}
+          </Button>
+        </div>
+      </Modal>
     </div>
   );
 }

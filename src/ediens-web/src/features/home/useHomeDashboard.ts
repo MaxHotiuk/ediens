@@ -25,6 +25,10 @@ import {
   buildIngredientBlocks,
   hasConfigurableIngredientBlocks,
 } from '../recipes/ingredientBlocks';
+import {
+  UncertainIngredientItem,
+  extractUncertainIngredients,
+} from '../recipes/UncertainProductsModal';
 
 export type RecipeCatalogFilter = 'all' | 'cookable' | 'expiring';
 
@@ -61,7 +65,10 @@ export function isRecipeCookable(recipe: RecipeWithMeta): boolean {
   if (ingredients.length === 0) {
     return false;
   }
-  return scaleRecipeIngredients(ingredients, 1).every((ing) => ing.hasEnough);
+  return scaleRecipeIngredients(
+    ingredients.map((ing) => ({ ...ing, quantity: ing.quantity ?? 0 })),
+    1
+  ).every((ing) => ing.hasEnough);
 }
 
 export function useHomeDashboard(
@@ -105,6 +112,7 @@ export function useHomeDashboard(
     recipeTitle: string;
     missingIngredients: InsufficientInventoryExtensions['missingIngredients'];
   } | null>(null);
+  const [uncertainModalItems, setUncertainModalItems] = useState<UncertainIngredientItem[]>([]);
 
   const loadDashboard = useCallback(async () => {
     setIsLoading(true);
@@ -393,6 +401,12 @@ export function useHomeDashboard(
         chosenIngredients ?? null
       );
       setPlanSelectionRecipe(null);
+      const uncertain = extractUncertainIngredients(
+        chosenIngredients ?? recipe?.ingredients ?? []
+      );
+      if (uncertain.length > 0) {
+        setUncertainModalItems(uncertain);
+      }
       window.dispatchEvent(new CustomEvent('ediens:planned-updated'));
       onShowToast(
         'Додано в план',
@@ -570,6 +584,7 @@ export function useHomeDashboard(
           productName: ing.productName,
           quantity: ing.quantity,
           unit: ing.unit as RecipeWithMeta['ingredients'][number]['unit'],
+          isUnmeasured: Boolean(ing.isUnmeasured),
           availableQuantity: ing.availableQuantity,
           isAvailable: ing.isAvailable,
           isOptional: ing.isOptional,
@@ -650,6 +665,12 @@ export function useHomeDashboard(
       });
 
       setPrepareSelectionTarget(null);
+      const uncertain = extractUncertainIngredients(
+        chosenIngredients ?? recipe?.ingredients ?? item.ingredients ?? []
+      );
+      if (uncertain.length > 0) {
+        setUncertainModalItems(uncertain);
+      }
       onShowToast(
         'Заготовку створено!',
         `«${item.recipeTitle || recipe?.title || 'Страва'}» (${item.servings} порц.) додано до «Готових страв», а інгредієнти списано.`,
@@ -753,6 +774,8 @@ export function useHomeDashboard(
     isPreparingPlanned,
     missingModalData,
     setMissingModalData,
+    uncertainModalItems,
+    setUncertainModalItems,
     loadDashboard,
     handleUpdateServings,
     handleRemovePlanned,

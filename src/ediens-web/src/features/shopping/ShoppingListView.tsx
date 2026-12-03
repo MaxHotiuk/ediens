@@ -565,14 +565,14 @@ export function ShoppingListView({ householdId, onShowToast }: ShoppingListViewP
           />
           <Button
             variant="primary"
-            size="sm"
+            size="icon"
             loading={isAnalyzingReceipt}
-            icon={<Receipt className="h-3.5 w-3.5 text-[#0A0D0B]" />}
+            icon={<Receipt className="h-4 w-4 text-[#0A0D0B]" />}
             onClick={() => receiptFileInputRef.current?.click()}
-            className="shrink-0 h-8 sm:h-9 px-2.5 sm:px-3 text-xs"
-          >
-            {isAnalyzingReceipt ? 'Аналіз чеку...' : 'Сканувати чек'}
-          </Button>
+            aria-label="Сканувати чек"
+            title={isAnalyzingReceipt ? 'Аналіз чеку...' : 'Сканувати чек'}
+            className="shrink-0 h-8 w-8 sm:h-9 sm:w-9"
+          />
 
           <Button
             variant="secondary"
@@ -582,7 +582,7 @@ export function ShoppingListView({ householdId, onShowToast }: ShoppingListViewP
             onClick={handleSyncPlannedClick}
             className="shrink-0 h-8 sm:h-9 px-2.5 sm:px-3 text-xs"
           >
-            З запланованих страв
+            З запланованих
           </Button>
         </div>
       </div>

@@ -13,6 +13,7 @@ export interface IngredientRowState {
   productName: string;
   quantity: string;
   unit: MeasurementUnit | ShoppingMeasurementUnit;
+  isUnmeasured?: boolean;
   isOptional?: boolean;
   optionGroupKey?: string | null;
   groupLabel?: string | null;
@@ -29,6 +30,7 @@ export interface IngredientRowEditorProps {
   onQueryChange: (name: string) => void;
   onSelectProduct: (product: ProductCatalogItem) => void;
   onFieldChange: (field: 'quantity' | 'unit', value: string) => void;
+  onToggleUnmeasured: (isUnmeasured: boolean) => void;
   onToggleOptional: (isOptional: boolean) => void;
   onOptionGroupChange: (optionGroupKey: string | null, groupLabel: string | null) => void;
   onRemove: () => void;
@@ -41,6 +43,7 @@ export function IngredientRowEditor({
   onQueryChange,
   onSelectProduct,
   onFieldChange,
+  onToggleUnmeasured,
   onToggleOptional,
   onOptionGroupChange,
   onRemove,
@@ -190,16 +193,32 @@ export function IngredientRowEditor({
 
         {/* Quantity, Unit & Remove */}
         <div className="flex items-center gap-2">
-          <div className="w-32 shrink-0">
-            <QuantityStepper
-              size="sm"
-              unit={row.unit}
-              min={0.1}
-              value={row.quantity}
-              onChange={(val) => onFieldChange('quantity', val)}
-              aria-label="Кількість інгредієнта"
-            />
-          </div>
+          {row.isUnmeasured ? (
+            <div className="w-48 sm:w-52 shrink-0">
+              <Input
+                type="number"
+                min="0"
+                step="any"
+                placeholder="орієнтовна вага для КБЖВ (необов'язково)"
+                title="орієнтовна вага для КБЖВ (необов'язково)"
+                aria-label="орієнтовна вага для КБЖВ (необов'язково)"
+                value={row.quantity}
+                onChange={(e) => onFieldChange('quantity', e.target.value)}
+                className="h-9 text-xs"
+              />
+            </div>
+          ) : (
+            <div className="w-32 shrink-0">
+              <QuantityStepper
+                size="sm"
+                unit={row.unit}
+                min={0.1}
+                value={row.quantity}
+                onChange={(val) => onFieldChange('quantity', val)}
+                aria-label="Кількість інгредієнта"
+              />
+            </div>
+          )}
           <div className="w-20 shrink-0">
             <Select
               pill
@@ -229,8 +248,29 @@ export function IngredientRowEditor({
         </div>
       </div>
 
-      {/* Optional & OR Choice Group Controls */}
+      {/* Unmeasured, Optional & OR Choice Group Controls */}
       <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => onToggleUnmeasured(!row.isUnmeasured)}
+          aria-pressed={Boolean(row.isUnmeasured)}
+          className={cn(
+            'inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-medium transition-colors',
+            row.isUnmeasured
+              ? 'border-amber-400/45 bg-amber-400/12 text-amber-300'
+              : 'border-white/[0.06] bg-[#151A17] text-[#7E8B84] hover:text-[#D7DFDA]'
+          )}
+        >
+          <span
+            className={cn(
+              'h-1.5 w-1.5 rounded-full',
+              row.isUnmeasured ? 'bg-amber-400' : 'bg-[#7E8B84]/50'
+            )}
+            aria-hidden="true"
+          />
+          <span>На око</span>
+        </button>
+
         <button
           type="button"
           onClick={() => onToggleOptional(!row.isOptional)}

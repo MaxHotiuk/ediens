@@ -284,7 +284,7 @@ public class RecipeIngredientConfiguration : IEntityTypeConfiguration<RecipeIngr
         builder.ToTable("recipe_ingredients");
         builder.HasKey(e => e.Id);
 
-        builder.Property(e => e.Quantity).HasPrecision(10, 2).IsRequired();
+        builder.Property(e => e.Quantity).HasPrecision(10, 2);
         builder.Property(e => e.Unit).HasMaxLength(10).IsRequired();
         builder.Property(e => e.OptionGroupKey).HasMaxLength(64);
         builder.Property(e => e.GroupLabel).HasMaxLength(100);

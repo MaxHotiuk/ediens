@@ -19,7 +19,8 @@ function IngredientRow({
   ing: ScaledRecipeIngredient;
   isOptionalBadge?: boolean;
 }) {
-  const dotColor = ing.hasEnough ? '#52D6A8' : '#E85D5D';
+  const isUncertain = ing.availabilityStatus === 'AvailableUncertain';
+  const dotColor = isUncertain ? '#F59E0B' : ing.hasEnough ? '#52D6A8' : '#E85D5D';
 
   return (
     <CompactItemRow
@@ -40,6 +41,11 @@ function IngredientRow({
           <span className="tabular-nums">
             Є: {ing.availableQuantity} {ing.unit}
           </span>
+          {isUncertain && (
+            <span className="rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-[10px] font-medium text-amber-300">
+              Є, але початий — може не вистачити
+            </span>
+          )}
           {isOptionalBadge && (
             <span className="rounded-full border border-white/[0.08] bg-[#181E1B] px-2 py-0.5 text-[10px] font-medium text-[#A8B5AE]">
               Опційно
@@ -49,7 +55,11 @@ function IngredientRow({
       }
       trailingValue={
         <span className="text-xs font-semibold text-[#F3F6F4] tabular-nums">
-          {ing.requiredQuantity} {ing.unit}
+          {ing.isUnmeasured
+            ? ing.requiredQuantity > 0
+              ? `На око (~${ing.requiredQuantity} ${ing.unit})`
+              : 'На око'
+            : `${ing.requiredQuantity} ${ing.unit}`}
         </span>
       }
     />
@@ -142,7 +152,8 @@ export function RecipeIngredientsSection({
 
               <div className="space-y-2">
                 {group.options.map((opt, idx) => {
-                  const dotColor = opt.hasEnough ? '#52D6A8' : '#E85D5D';
+                  const isUncertain = opt.availabilityStatus === 'AvailableUncertain';
+                  const dotColor = isUncertain ? '#F59E0B' : opt.hasEnough ? '#52D6A8' : '#E85D5D';
                   return (
                     <div
                       key={`opt-${group.groupKey}-${opt.id || opt.productId || opt.productName}-${idx}`}
@@ -161,13 +172,22 @@ export function RecipeIngredientsSection({
                           <div className="truncate text-xs font-medium text-[#F3F6F4]">
                             {opt.productName}
                           </div>
-                          <div className="text-[11px] text-[#7E8B84] tabular-nums">
-                            Є: {opt.availableQuantity} {opt.unit}
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#7E8B84] tabular-nums">
+                            <span>Є: {opt.availableQuantity} {opt.unit}</span>
+                            {isUncertain && (
+                              <span className="rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-[10px] font-medium text-amber-300">
+                                Є, але початий — може не вистачити
+                              </span>
+                            )}
                           </div>
                         </div>
                       </div>
                       <span className="shrink-0 text-xs font-semibold text-[#D7DFDA] tabular-nums">
-                        {opt.requiredQuantity} {opt.unit}
+                        {opt.isUnmeasured
+                          ? opt.requiredQuantity > 0
+                            ? `На око (~${opt.requiredQuantity} ${opt.unit})`
+                            : 'На око'
+                          : `${opt.requiredQuantity} ${opt.unit}`}
                       </span>
                     </div>
                   );

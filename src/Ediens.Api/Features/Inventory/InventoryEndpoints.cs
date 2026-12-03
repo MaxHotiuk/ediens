@@ -419,9 +419,20 @@ public static class InventoryEndpoints
             }
 
             item.Quantity = newQuantity;
-            if (request.MarkOpened && item.OpenedAt == null)
+            bool hasQuantityChange = request.Quantity.HasValue || request.QuantityDelta.HasValue;
+            if (request.MarkOpened == true)
             {
                 item.OpenedAt = DateTime.UtcNow;
+                item.IsQuantityApproximate = !hasQuantityChange;
+            }
+            else if (request.MarkOpened == false)
+            {
+                item.OpenedAt = null;
+                item.IsQuantityApproximate = false;
+            }
+            else if (hasQuantityChange)
+            {
+                item.IsQuantityApproximate = false;
             }
             item.UpdatedAt = DateTime.UtcNow;
 
@@ -697,7 +708,8 @@ public static class InventoryEndpoints
             item.Product?.CaloriesPer100g ?? 0m,
             item.Product?.ProteinPer100g ?? 0m,
             item.Product?.FatPer100g ?? 0m,
-            item.Product?.CarbsPer100g ?? 0m
+            item.Product?.CarbsPer100g ?? 0m,
+            item.IsQuantityApproximate
         );
     }
 }

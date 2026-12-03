@@ -9,7 +9,14 @@ import {
   Pencil,
   MoreHorizontal,
   Utensils,
+  PackageOpen,
+  PackageCheck,
+  CheckCheck,
 } from 'lucide-react';
+
+type InventoryItemWithApprox = InventoryItem & {
+  isQuantityApproximate?: boolean;
+};
 
 export interface InventoryItemCardProps {
   item: InventoryItem;
@@ -18,6 +25,8 @@ export interface InventoryItemCardProps {
   onDelete: (item: InventoryItem, reason?: string) => void;
   onEdit?: (item: InventoryItem) => void;
   onSpoil?: (item: InventoryItem) => void;
+  onToggleOpened?: (item: InventoryItem, markOpened: boolean) => void;
+  onQuickFinish?: (item: InventoryItem) => void;
 }
 
 function formatUnit(unit: string): string {
@@ -96,11 +105,17 @@ export function InventoryItemCard({
   onDelete,
   onEdit,
   onSpoil,
+  onToggleOpened,
+  onQuickFinish,
 }: InventoryItemCardProps) {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
+  const typedItem = item as InventoryItemWithApprox;
+  const isOpened = Boolean(item.openedAt);
+  const isApproximate = typedItem.isQuantityApproximate === true;
   const unitLabel = formatUnit(item.unit);
+  const quantityLabel = `${isApproximate ? '~' : ''}${item.quantity} ${unitLabel}`;
   const tone = getFreshnessTone(item.freshnessStatus);
   const expiryLabel = formatExpiryLabel(
     item.expiresAt,
@@ -168,24 +183,44 @@ export function InventoryItemCard({
 
         {/* Middle: Crisp Product Name + Single-Line Metadata */}
         <div className="min-w-0 flex-1">
-          <div
-            className={cn(
-              'truncate text-sm font-semibold',
-              item.freshnessStatus === 'EXPIRED' ? 'text-[#8D9B93]' : 'text-[#F3F6F4]'
+          <div className="flex items-center gap-1.5 min-w-0">
+            <div
+              className={cn(
+                'truncate text-sm font-semibold',
+                item.freshnessStatus === 'EXPIRED' ? 'text-[#8D9B93]' : 'text-[#F3F6F4]'
+              )}
+            >
+              {item.productName}
+            </div>
+            {(isOpened || isApproximate) && (
+              <span className="shrink-0 inline-flex items-center rounded-full border border-[#52D6A8]/20 bg-[#52D6A8]/[0.10] px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#52D6A8]">
+                Початий
+              </span>
             )}
-          >
-            {item.productName}
           </div>
           <div className="mt-0.5 flex items-center gap-1.5 text-xs text-[#8D9B93] tabular-nums-clean">
             <span className={cn('h-1.5 w-1.5 rounded-full shrink-0', tone.dotClass)} aria-hidden="true" />
             <span className="truncate">
-              {item.quantity} {unitLabel} • {expiryLabel}
+              {quantityLabel} • {expiryLabel}
             </span>
           </div>
         </div>
 
-        {/* Right: Icon-Only Eat Action + Overflow Menu */}
+        {/* Right: Quick Finish (when opened), Eat Action & Overflow Menu */}
         <div className="flex shrink-0 items-center gap-1.5">
+          {isOpened && onQuickFinish && (
+            <button
+              type="button"
+              onClick={() => onQuickFinish(item)}
+              aria-label={`Закінчився ${item.productName}`}
+              title="Закінчився"
+              className="inline-flex h-9 sm:h-8 items-center gap-1 rounded-full border border-white/[0.10] bg-[#181E1B] px-2.5 text-[11px] font-medium text-[#D7DFDA] transition-colors hover:border-[#52D6A8]/40 hover:bg-[#52D6A8]/10 hover:text-[#52D6A8] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#52D6A8]/50"
+            >
+              <CheckCheck className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden sm:inline">Закінчився</span>
+            </button>
+          )}
+
           {onEat && (
             <button
               type="button"
@@ -211,7 +246,30 @@ export function InventoryItemCard({
             </button>
 
             {isMenuOpen && (
-              <div className="absolute right-0 top-full mt-1.5 z-30 w-44 rounded-2xl border border-white/[0.08] bg-[#181E1B]/95 backdrop-blur-xl p-1.5 shadow-[0_16px_40px_rgba(0,0,0,0.75)] animate-fade-in">
+              <div className="absolute right-0 top-full mt-1.5 z-30 w-48 rounded-2xl border border-white/[0.08] bg-[#181E1B]/95 backdrop-blur-xl p-1.5 shadow-[0_16px_40px_rgba(0,0,0,0.75)] animate-fade-in">
+                {onToggleOpened && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMenuOpen(false);
+                      onToggleOpened(item, !isOpened);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 min-h-[44px] sm:min-h-[36px] rounded-xl text-xs font-medium text-[#D7DFDA] hover:bg-white/[0.06] hover:text-[#F3F6F4] transition-colors text-left"
+                  >
+                    {isOpened ? (
+                      <>
+                        <PackageCheck className="h-3.5 w-3.5 text-[#8D9B93]" />
+                        <span>Не початий</span>
+                      </>
+                    ) : (
+                      <>
+                        <PackageOpen className="h-3.5 w-3.5 text-[#52D6A8]" />
+                        <span>Початий</span>
+                      </>
+                    )}
+                  </button>
+                )}
+
                 {onEdit && (
                   <button
                     type="button"

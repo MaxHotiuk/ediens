@@ -3,6 +3,7 @@ import {
   ChosenIngredientSelection,
   CreatePlannedRecipeRequest,
   CreateProductRequest,
+  IngredientAvailabilityStatus,
   MeasurementUnit,
   PlannedRecipeIngredientStatus,
   PlannedRecipeItem,
@@ -28,12 +29,14 @@ export type {
 export interface RecipeIngredientInput {
   productId?: string | null;
   productName: string;
-  quantity: number;
+  quantity: number | null;
   unit: MeasurementUnit;
+  isUnmeasured: boolean;
   isOptional?: boolean;
   optionGroupKey?: string | null;
   groupLabel?: string | null;
   sortOrder?: number;
+  availabilityStatus?: IngredientAvailabilityStatus;
   calories?: number;
   protein?: number;
   fat?: number;
@@ -301,4 +304,8 @@ export async function searchProducts(query: string, limit = 10): Promise<Product
 
 export async function createProduct(payload: CreateProductRequest): Promise<ProductCatalogItem> {
   return ediensApi.products.create(payload);
+}
+
+export async function deleteProduct(id: string): Promise<void> {
+  return ediensApi.products.delete(id);
 }

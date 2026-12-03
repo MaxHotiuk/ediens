@@ -325,6 +325,46 @@ export function InventoryDashboard({ householdId, onShowToast }: InventoryDashbo
     }
   };
 
+  const handleToggleOpened = async (item: InventoryItem, markOpened: boolean) => {
+    try {
+      const updated = await ediensApi.inventory.updateItem(
+        item.id,
+        { markOpened },
+        item.etag
+      );
+      setItems((prev) => prev.map((i) => (i.id === updated.id ? updated : i)));
+      onShowToast(
+        markOpened ? 'Позначено як початий' : 'Позначено як не початий',
+        `«${item.productName}» оновлено.`,
+        'info'
+      );
+      notifyInventoryUpdated();
+    } catch (err: unknown) {
+      const msg =
+        err instanceof EdiensApiError
+          ? err.problem?.detail || err.message
+          : 'Помилка оновлення стану упаковки';
+      onShowToast('Помилка', msg, 'error');
+      await loadItems();
+    }
+  };
+
+  const handleQuickFinish = async (item: InventoryItem) => {
+    try {
+      await ediensApi.inventory.deleteItem(item.id, 'CONSUMED_UNTRACKED');
+      setItems((prev) => prev.filter((i) => i.id !== item.id));
+      onShowToast('Закінчився', `«${item.productName}» списано зі складу.`, 'info');
+      notifyInventoryUpdated();
+      await loadItems();
+    } catch (err: unknown) {
+      const msg =
+        err instanceof EdiensApiError
+          ? err.problem?.detail || err.message
+          : 'Помилка списання продукту';
+      onShowToast('Помилка', msg, 'error');
+    }
+  };
+
   const handleAddItem = async (data: CreateInventoryItemRequest) => {
     const newItem = await ediensApi.inventory.addItem({
       ...data,
@@ -781,6 +821,8 @@ export function InventoryDashboard({ householdId, onShowToast }: InventoryDashbo
               onDelete={handleDelete}
               onEdit={(it) => setEditingItem(it)}
               onSpoil={handleSpoil}
+              onToggleOpened={handleToggleOpened}
+              onQuickFinish={handleQuickFinish}
             />
           ))}
         </div>

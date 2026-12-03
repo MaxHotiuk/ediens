@@ -37,6 +37,7 @@ const EMPTY_INGREDIENT: IngredientRowState = {
   productName: '',
   quantity: '100',
   unit: 'g',
+  isUnmeasured: false,
   isOptional: false,
   optionGroupKey: null,
   groupLabel: null,
@@ -86,8 +87,10 @@ export function RecipeFormModal({
           ? initialRecipe.ingredients.map((ing, idx) => ({
               productId: ing.productId,
               productName: ing.productName,
-              quantity: String(ing.quantity),
+              quantity:
+                ing.quantity !== null && ing.quantity !== undefined ? String(ing.quantity) : '',
               unit: ing.unit || ('g' as MeasurementUnit),
+              isUnmeasured: Boolean(ing.isUnmeasured),
               isOptional: Boolean(ing.isOptional),
               optionGroupKey: ing.optionGroupKey ?? null,
               groupLabel: ing.groupLabel ?? null,
@@ -233,6 +236,22 @@ export function RecipeFormModal({
     );
   };
 
+  const handleToggleIngredientUnmeasured = (index: number, isUnmeasured: boolean) => {
+    setIngredients((prev) =>
+      prev.map((row, idx) => {
+        if (idx !== index) return row;
+        const nextQty = isUnmeasured
+          ? row.quantity === '100'
+            ? ''
+            : row.quantity
+          : row.quantity.trim() === ''
+          ? '100'
+          : row.quantity;
+        return { ...row, isUnmeasured, quantity: nextQty };
+      })
+    );
+  };
+
   const handleToggleIngredientOptional = (index: number, isOptional: boolean) => {
     setIngredients((prev) =>
       prev.map((row, idx) => (idx === index ? { ...row, isOptional } : row))
@@ -330,18 +349,40 @@ export function RecipeFormModal({
         );
         return;
       }
-      const qty = parseFloat(row.quantity);
-      if (isNaN(qty) || qty <= 0) {
-        setError(`Некоректна кількість для інгредієнта «${row.productName.trim()}».`);
-        return;
+      const isUnmeasured = Boolean(row.isUnmeasured);
+      const trimmedQty = row.quantity.trim();
+      let finalQuantity: number | null = null;
+      let finalUnit: MeasurementUnit = row.unit as MeasurementUnit;
+
+      if (isUnmeasured) {
+        if (trimmedQty.length > 0) {
+          const qty = parseFloat(trimmedQty);
+          if (isNaN(qty) || qty <= 0) {
+            setError(`Некоректна орієнтовна вага для інгредієнта «${row.productName.trim()}».`);
+            return;
+          }
+          const canonical = toCanonicalMeasurement(qty, row.unit);
+          finalQuantity = canonical.quantity;
+          finalUnit = canonical.unit;
+        }
+      } else {
+        const qty = parseFloat(trimmedQty);
+        if (isNaN(qty) || qty <= 0) {
+          setError(`Некоректна кількість для інгредієнта «${row.productName.trim()}».`);
+          return;
+        }
+        const canonical = toCanonicalMeasurement(qty, row.unit);
+        finalQuantity = canonical.quantity;
+        finalUnit = canonical.unit;
       }
+
       const normalizedGroupKey = row.optionGroupKey?.trim() || null;
-      const canonical = toCanonicalMeasurement(qty, row.unit);
       parsedIngredients.push({
         productId: row.productId,
         productName: row.productName.trim(),
-        quantity: canonical.quantity,
-        unit: canonical.unit,
+        quantity: finalQuantity,
+        unit: finalUnit,
+        isUnmeasured,
         isOptional: Boolean(row.isOptional),
         optionGroupKey: normalizedGroupKey,
         groupLabel: normalizedGroupKey ? row.groupLabel?.trim() || null : null,
@@ -579,6 +620,7 @@ export function RecipeFormModal({
                   onQueryChange={(name) => handleIngredientQueryChange(idx, name)}
                   onSelectProduct={(product) => handleIngredientSelectProduct(idx, product)}
                   onFieldChange={(field, value) => handleIngredientFieldChange(idx, field, value)}
+                  onToggleUnmeasured={(isUnm) => handleToggleIngredientUnmeasured(idx, isUnm)}
                   onToggleOptional={(isOpt) => handleToggleIngredientOptional(idx, isOpt)}
                   onOptionGroupChange={(groupKey, groupLabel) =>
                     handleOptionGroupChange(idx, groupKey, groupLabel)

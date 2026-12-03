@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { getActiveHouseholdId } from '../api/client';
 import { RecipeWithMeta } from '../api/recipesAndPlanning';
 import { PreparedDishDto } from '../types/api';
 import { useAuth } from '../features/auth';
@@ -10,6 +11,7 @@ import { PreparedDishesList } from '../features/consumption/PreparedDishesList';
 import { EatModal } from '../features/consumption/EatModal';
 import { DirectProductPickerModal } from '../features/consumption/DirectProductPickerModal';
 import { MissingIngredientsModal } from '../features/recipes/MissingIngredientsModal';
+import { UncertainProductsModal } from '../features/recipes/UncertainProductsModal';
 import { RecipeFormModal } from '../features/recipes/RecipeFormModal';
 import { IngredientSelectionModal } from '../features/recipes/IngredientSelectionModal';
 
@@ -247,6 +249,16 @@ export function HomePage({
         }}
         onShowToast={onShowToast}
       />
+
+      {dashboard.uncertainModalItems.length > 0 && (
+        <UncertainProductsModal
+          isOpen={dashboard.uncertainModalItems.length > 0}
+          onClose={() => dashboard.setUncertainModalItems([])}
+          householdId={householdId || getActiveHouseholdId()}
+          uncertainIngredients={dashboard.uncertainModalItems}
+          onShowToast={onShowToast}
+        />
+      )}
     </div>
   );
 }

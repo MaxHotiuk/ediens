@@ -24,12 +24,12 @@ public record UpdateInventoryItemRequest(
     [property: JsonPropertyName("quantity"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] decimal? Quantity = null,
     [property: JsonPropertyName("location"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Location = null,
     [property: JsonPropertyName("expiresAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTime? ExpiresAt = null,
-    [property: JsonPropertyName("markOpened")] bool MarkOpened = false
+    [property: JsonPropertyName("markOpened")] bool? MarkOpened = null
 );
 
 public record UpdateInventoryItemQuantityRequest : UpdateInventoryItemRequest
 {
-    public UpdateInventoryItemQuantityRequest(decimal quantityDelta, bool MarkOpened = false)
+    public UpdateInventoryItemQuantityRequest(decimal quantityDelta, bool? MarkOpened = null)
         : base(QuantityDelta: quantityDelta, MarkOpened: MarkOpened)
     {
     }
@@ -52,7 +52,8 @@ public record InventoryItemResponse(
     [property: JsonPropertyName("caloriesPer100g")] decimal CaloriesPer100g = 0m,
     [property: JsonPropertyName("proteinPer100g")] decimal ProteinPer100g = 0m,
     [property: JsonPropertyName("fatPer100g")] decimal FatPer100g = 0m,
-    [property: JsonPropertyName("carbsPer100g")] decimal CarbsPer100g = 0m
+    [property: JsonPropertyName("carbsPer100g")] decimal CarbsPer100g = 0m,
+    [property: JsonPropertyName("isQuantityApproximate")] bool IsQuantityApproximate = false
 );
 
 public record InventoryItemListResponse(
