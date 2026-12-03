@@ -448,6 +448,60 @@ public static partial class ProductEndpoints
         .WithName("UpdateProduct")
         .WithSummary("Оновити назву, бренд, штрих-код та КБЖВ існуючого продукту");
 
+        group.MapDelete("/{id:guid}", async (
+            Guid id,
+            HttpContext context,
+            EdiensDbContext db,
+            CancellationToken ct) =>
+        {
+            var product = await db.Products.FirstOrDefaultAsync(p => p.Id == id, ct);
+            if (product == null)
+            {
+                return EdiensResults.NotFound(
+                    context.Request.Path,
+                    $"Product '{id}' was not found.",
+                    resourceType: "Product",
+                    resourceId: id.ToString());
+            }
+
+            var references = new List<string>();
+            if (await db.InventoryItems.AnyAsync(i => i.ProductId == id, ct))
+                references.Add("inventory items");
+            if (await db.RecipeIngredients.AnyAsync(r => r.ProductId == id, ct))
+                references.Add("recipe ingredients");
+            if (await db.MealLogItems.AnyAsync(m => m.ProductId == id, ct))
+                references.Add("meal log items");
+            if (await db.ShoppingListItems.AnyAsync(s => s.ProductId == id, ct))
+                references.Add("shopping list items");
+            if (await db.ProductReceiptAliases.AnyAsync(a => a.ProductId == id, ct))
+                references.Add("receipt aliases");
+
+            if (references.Count > 0)
+            {
+                return EdiensResults.ProblemDetails(
+                    StatusCodes.Status409Conflict,
+                    "Product is in use and cannot be deleted.",
+                    $"Product '{product.Name}' is still referenced by: {string.Join(", ", references)}.",
+                    ErrorCodes.ValidationFailed,
+                    context.Request.Path,
+                    new { productId = id, referencedBy = references });
+            }
+
+            var previousBarcode = product.Barcode;
+            db.Products.Remove(product);
+            await db.SaveChangesAsync(ct);
+
+            var cache = context.RequestServices.GetService<IDistributedCache>();
+            if (cache != null && !string.IsNullOrWhiteSpace(previousBarcode))
+            {
+                await cache.RemoveAsync($"product:barcode:{previousBarcode}", ct);
+            }
+
+            return Results.NoContent();
+        })
+        .WithName("DeleteProduct")
+        .WithSummary("Видалити продукт з каталогу, якщо він не використовується");
+
         return endpoints;
     }
 

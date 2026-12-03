@@ -39,6 +39,11 @@ import { Button } from '../components/ui/Button';
 import { MiniMacroRingTile } from '../components/viz';
 import { EatModal } from '../features/consumption/EatModal';
 import { MissingIngredientsModal } from '../features/recipes/MissingIngredientsModal';
+import {
+  UncertainIngredientItem,
+  UncertainProductsModal,
+  extractUncertainIngredients,
+} from '../features/recipes/UncertainProductsModal';
 import { RecipeFormModal } from '../features/recipes/RecipeFormModal';
 import { ConfirmDeleteModal } from '../features/recipes/ConfirmDeleteModal';
 import { RecipeHero } from '../features/recipes/RecipeHero';
@@ -106,6 +111,7 @@ export function RecipeDetailPage({
     recipeTitle: string;
     missingIngredients: InsufficientInventoryExtensions['missingIngredients'];
   } | null>(null);
+  const [uncertainModalItems, setUncertainModalItems] = useState<UncertainIngredientItem[]>([]);
 
   const onShowToastRef = useRef(onShowToast);
   onShowToastRef.current = onShowToast;
@@ -175,6 +181,10 @@ export function RecipeDetailPage({
       setPlannedItem(created);
       setPlannedServings(created.servings ?? servings);
       setSelectionMode(null);
+      const uncertain = extractUncertainIngredients(chosenIngredients ?? recipe.ingredients ?? []);
+      if (uncertain.length > 0) {
+        setUncertainModalItems(uncertain);
+      }
       onShowToast(
         'Додано в план',
         `Страву «${recipe.title}» (${servings} порц.) додано до плану. Бракуючі інгредієнти синхронізовано зі списком покупок.`,
@@ -262,6 +272,10 @@ export function RecipeDetailPage({
       });
 
       setSelectionMode(null);
+      const uncertain = extractUncertainIngredients(chosenIngredients ?? recipe.ingredients ?? []);
+      if (uncertain.length > 0) {
+        setUncertainModalItems(uncertain);
+      }
       onShowToast(
         'Заготовку створено!',
         `«${recipe.title}» (${servings} порц.) додано до «Готових страв», а інгредієнти списано.`,
@@ -755,6 +769,17 @@ export function RecipeDetailPage({
         />
       )}
 
+      {/* Uncertain Products Modal (AvailableUncertain ingredients) */}
+      {uncertainModalItems.length > 0 && (
+        <UncertainProductsModal
+          isOpen={uncertainModalItems.length > 0}
+          onClose={() => setUncertainModalItems([])}
+          householdId={getActiveHouseholdId()}
+          uncertainIngredients={uncertainModalItems}
+          onShowToast={onShowToast}
+        />
+      )}
+
       {/* Confirm Delete Modal */}
       <ConfirmDeleteModal
         isOpen={isDeleteConfirmOpen}
@@ -775,6 +800,7 @@ export function RecipeDetailPage({
             setIsEditModalOpen(false);
             window.dispatchEvent(new CustomEvent('ediens:refresh-data'));
             onRecipeChanged?.();
+            void loadRecipe();
           }}
           onShowToast={onShowToast}
         />

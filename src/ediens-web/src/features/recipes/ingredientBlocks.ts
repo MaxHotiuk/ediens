@@ -1,5 +1,6 @@
 import {
   ChosenIngredientSelection,
+  IngredientAvailabilityStatus,
   RecipeIngredient,
 } from '../../types/api';
 import {
@@ -11,6 +12,8 @@ import { ScaledIngredient, scaleRecipeIngredients } from '../../lib/recipeScalin
 
 export interface ScaledRecipeIngredient extends ScaledIngredient {
   id?: string;
+  isUnmeasured: boolean;
+  availabilityStatus?: IngredientAvailabilityStatus;
   optionGroupKey?: string | null;
   groupLabel?: string | null;
   sortOrder?: number;
@@ -67,18 +70,28 @@ export function scaleIngredientsWithMeta(
   servings: number
 ): ScaledRecipeIngredient[] {
   const safeServings = Math.max(1, servings);
-  const baseScaled = scaleRecipeIngredients(ingredients, safeServings);
+  const baseScaled = scaleRecipeIngredients(
+    ingredients.map((ing) => ({ ...ing, quantity: ing.quantity ?? 0 })),
+    safeServings
+  );
   return baseScaled.map((scaled, idx) => {
     const raw = ingredients[idx];
+    const isUnmeasured = Boolean(raw?.isUnmeasured);
     const availableQuantity = raw?.availableQuantity ?? scaled.availableQuantity ?? 0;
     const hasEnough =
-      raw?.isAvailable !== undefined && raw?.availableQuantity === undefined
+      raw?.availabilityStatus !== undefined
+        ? raw.availabilityStatus !== 'Missing'
+        : isUnmeasured && raw?.isAvailable !== undefined
+        ? Boolean(raw.isAvailable)
+        : raw?.isAvailable !== undefined && raw?.availableQuantity === undefined
         ? Boolean(raw.isAvailable)
         : availableQuantity >= scaled.requiredQuantity;
 
     return {
       ...scaled,
       id: raw?.id,
+      isUnmeasured,
+      availabilityStatus: raw?.availabilityStatus,
       optionGroupKey: normalizeGroupKey(raw?.optionGroupKey),
       groupLabel: raw?.groupLabel?.trim() || null,
       sortOrder: raw?.sortOrder ?? idx,
@@ -264,8 +277,10 @@ export function buildChosenIngredientsPayload(
           productName: ing.productName,
           quantity: ing.quantity,
           unit: ing.unit,
+          isUnmeasured: Boolean(ing.isUnmeasured),
           optionGroupKey: groupKey,
           isOptional: Boolean(ing.isOptional),
+          availabilityStatus: ing.availabilityStatus,
         });
       }
     } else if (ing.isOptional) {
@@ -276,8 +291,10 @@ export function buildChosenIngredientsPayload(
           productName: ing.productName,
           quantity: ing.quantity,
           unit: ing.unit,
+          isUnmeasured: Boolean(ing.isUnmeasured),
           optionGroupKey: null,
           isOptional: true,
+          availabilityStatus: ing.availabilityStatus,
         });
       }
     } else {
@@ -287,8 +304,10 @@ export function buildChosenIngredientsPayload(
         productName: ing.productName,
         quantity: ing.quantity,
         unit: ing.unit,
+        isUnmeasured: Boolean(ing.isUnmeasured),
         optionGroupKey: null,
         isOptional: false,
+        availabilityStatus: ing.availabilityStatus,
       });
     }
   }

@@ -91,7 +91,13 @@ export function PlannedMealsStrip({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {plannedRecipes.map((item) => {
               const title = item.recipeTitle || 'Запланована страва';
-              const scaledIngredients = scaleRecipeIngredients(item.ingredients || [], 1);
+              const scaledIngredients = scaleRecipeIngredients(
+                (item.ingredients || []).map((ing) => ({
+                  ...ing,
+                  quantity: ing.quantity ?? 0,
+                })),
+                1
+              );
               const missingCount = scaledIngredients.filter((ing) => !ing.hasEnough).length;
               const macros = getRecipeMacros(item);
               const isBusy =

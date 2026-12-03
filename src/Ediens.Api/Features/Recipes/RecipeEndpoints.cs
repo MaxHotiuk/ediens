@@ -88,14 +88,15 @@ public static class RecipeEndpoints
 
                 foreach (var ingredient in recipe.Ingredients)
                 {
-                    var (availableQty, hasExpiring, hasCriticalExpiring) = reservationTracker.CheckAndReserve(
+                    var (availableQty, hasExpiring, hasCriticalExpiring, availabilityStatus) = reservationTracker.CheckAndReserve(
                         ingredient.ProductId,
                         ingredient.Product?.Name,
                         ingredient.Unit,
                         ingredient.Quantity,
-                        reserve: false);
+                        reserve: false,
+                        isUnmeasured: ingredient.IsUnmeasured);
 
-                    bool isAvailable = availableQty >= ingredient.Quantity;
+                    bool isAvailable = availabilityStatus != "Missing";
 
                     ingredientPairs.Add((ingredient, new RecipeIngredientDto(
                         ProductId: ingredient.ProductId,
@@ -107,7 +108,9 @@ public static class RecipeEndpoints
                         IsOptional: ingredient.IsOptional,
                         OptionGroupKey: ingredient.OptionGroupKey,
                         GroupLabel: ingredient.GroupLabel,
-                        SortOrder: ingredient.SortOrder
+                        SortOrder: ingredient.SortOrder,
+                        IsUnmeasured: ingredient.IsUnmeasured,
+                        AvailabilityStatus: availabilityStatus
                     )));
 
                     // Пріоритезуємо партії < 24 год (подвійна вага) та < 72 год
@@ -1047,10 +1050,24 @@ public static class RecipeEndpoints
     {
         var now = DateTime.UtcNow;
         var aggregated = new Dictionary<(Guid ProductId, string BaseUnit), IngredientRequirement>();
+        var unmeasuredByProduct = new Dictionary<Guid, (Product Product, bool IsRequired)>();
 
         foreach (var ing in recipe.Ingredients)
         {
-            var rawQty = ing.Quantity * servings;
+            if (ing.IsUnmeasured)
+            {
+                if (unmeasuredByProduct.TryGetValue(ing.ProductId, out var existingU))
+                {
+                    unmeasuredByProduct[ing.ProductId] = (existingU.Product, existingU.IsRequired || !ing.IsOptional);
+                }
+                else
+                {
+                    unmeasuredByProduct[ing.ProductId] = (ing.Product, !ing.IsOptional);
+                }
+                continue;
+            }
+
+            var rawQty = (ing.Quantity ?? 0m) * servings;
             string baseUnit;
             decimal baseQty;
             if (!UnitHelper.TryNormalizeToBaseUnit(ing.Unit, rawQty, out baseUnit, out baseQty))
@@ -1080,6 +1097,31 @@ public static class RecipeEndpoints
 
         var missingList = new List<MissingIngredientItem>();
         var batchesByKey = new Dictionary<(Guid ProductId, string BaseUnit), List<InventoryItem>>();
+        var unmeasuredBatchesByProduct = new Dictionary<Guid, List<InventoryItem>>();
+
+        foreach (var (productId, req) in unmeasuredByProduct)
+        {
+            var candidateBatches = await db.InventoryItems
+                .Where(i => i.HouseholdId == householdId && i.ProductId == productId && i.Quantity > 0 && i.ExpiresAt >= now)
+                .OrderBy(i => i.ExpiresAt)
+                .ThenBy(i => i.CreatedAt)
+                .ToListAsync(ct);
+
+            unmeasuredBatchesByProduct[productId] = candidateBatches;
+
+            if (candidateBatches.Count == 0 && req.IsRequired)
+            {
+                missingList.Add(new MissingIngredientItem
+                {
+                    ProductId = productId,
+                    ProductName = req.Product.Name,
+                    RequiredQuantity = 1m,
+                    AvailableQuantity = 0m,
+                    Unit = "pcs",
+                    Shortfall = 1m
+                });
+            }
+        }
 
         foreach (var (key, req) in aggregated)
         {
@@ -1128,6 +1170,21 @@ public static class RecipeEndpoints
 
         var deductedBatches = new List<CookedBatchDeduction>();
         var actualDeductedByKey = new Dictionary<(Guid ProductId, string BaseUnit), decimal>();
+
+        foreach (var (_, batches) in unmeasuredBatchesByProduct)
+        {
+            if (batches.Count == 0) continue;
+            if (batches.Any(b => b.OpenedAt != null)) continue;
+
+            var targetBatch = batches[0];
+            targetBatch.OpenedAt = now;
+            targetBatch.IsQuantityApproximate = true;
+            targetBatch.UpdatedAt = now;
+            if (!db.Database.IsRelational())
+            {
+                targetBatch.Version += 1;
+            }
+        }
 
         foreach (var (key, req) in aggregated)
         {
@@ -1322,7 +1379,14 @@ public static class RecipeEndpoints
             for (int i = 0; i < request.Ingredients.Count; i++)
             {
                 var ing = request.Ingredients[i];
-                if (ing.Quantity <= 0)
+                if (ing.IsUnmeasured)
+                {
+                    if (ing.Quantity.HasValue && ing.Quantity.Value <= 0)
+                    {
+                        errors[$"ingredients[{i}].quantity"] = ["Ingredient quantity must be greater than 0 when specified."];
+                    }
+                }
+                else if (!ing.Quantity.HasValue || ing.Quantity.Value <= 0)
                 {
                     errors[$"ingredients[{i}].quantity"] = ["Ingredient quantity must be greater than 0."];
                 }
@@ -1336,7 +1400,8 @@ public static class RecipeEndpoints
                     errors[$"ingredients[{i}].productName"] = ["Ingredient productName cannot exceed 255 characters."];
                 }
 
-                if (!UnitHelper.TryNormalizeToBaseUnit(ing.Unit, ing.Quantity, out _, out _))
+                var unitToValidate = ing.IsUnmeasured && string.IsNullOrWhiteSpace(ing.Unit) ? "g" : ing.Unit;
+                if (!UnitHelper.TryNormalizeToBaseUnit(unitToValidate, ing.Quantity ?? 1m, out _, out _))
                 {
                     errors[$"ingredients[{i}].unit"] = [$"Unit '{ing.Unit}' is invalid. Supported: {string.Join(", ", UnitHelper.SupportedShoppingUnits)}."];
                 }
@@ -1451,7 +1516,19 @@ public static class RecipeEndpoints
 
         foreach (var ingReq in ingredientRequests)
         {
-            UnitHelper.TryNormalizeToBaseUnit(ingReq.Unit, ingReq.Quantity, out var unit, out var quantity);
+            var rawUnit = ingReq.IsUnmeasured && string.IsNullOrWhiteSpace(ingReq.Unit) ? "g" : ingReq.Unit;
+            string unit;
+            decimal? quantity;
+            if (ingReq.IsUnmeasured && !ingReq.Quantity.HasValue)
+            {
+                UnitHelper.TryNormalizeToBaseUnit(rawUnit, 1m, out unit, out _);
+                quantity = null;
+            }
+            else
+            {
+                UnitHelper.TryNormalizeToBaseUnit(rawUnit, ingReq.Quantity ?? 0m, out unit, out var normQty);
+                quantity = normQty;
+            }
 
             Product? product = null;
             if (ingReq.ProductId.HasValue && ingReq.ProductId.Value != Guid.Empty)
@@ -1507,6 +1584,7 @@ public static class RecipeEndpoints
                 Product = product,
                 Quantity = quantity,
                 Unit = unit,
+                IsUnmeasured = ingReq.IsUnmeasured,
                 IsOptional = ingReq.IsOptional,
                 OptionGroupKey = normalizedGroupKey,
                 GroupLabel = normalizedGroupLabel,
@@ -1526,9 +1604,14 @@ public static class RecipeEndpoints
 
         foreach (var ing in macroIngredients)
         {
+            if (!ing.Quantity.HasValue || ing.Quantity.Value <= 0m)
+            {
+                continue;
+            }
+
             decimal ratio = ing.Unit.Equals("pcs", StringComparison.OrdinalIgnoreCase)
-                ? ing.Quantity * UnitHelper.GetPieceWeightRatio(ing.Product.Name)
-                : ing.Quantity / 100.0m;
+                ? ing.Quantity.Value * UnitHelper.GetPieceWeightRatio(ing.Product.Name)
+                : ing.Quantity.Value / 100.0m;
 
             totalCalories += ing.Product.CaloriesPer100g * ratio;
             totalProtein += ing.Product.ProteinPer100g * ratio;
@@ -1566,15 +1649,18 @@ public static class RecipeEndpoints
                         IsOptional: i.IsOptional,
                         OptionGroupKey: i.OptionGroupKey,
                         GroupLabel: i.GroupLabel,
-                        SortOrder: i.SortOrder));
+                        SortOrder: i.SortOrder,
+                        IsUnmeasured: i.IsUnmeasured,
+                        AvailabilityStatus: "Missing"));
                 }
 
-                var (availableQty, hasExpiring, _) = reservationTracker.CheckAndReserve(
+                var (availableQty, hasExpiring, _, availabilityStatus) = reservationTracker.CheckAndReserve(
                     i.ProductId,
                     i.Product?.Name,
                     i.Unit,
                     i.Quantity,
-                    reserve: false);
+                    reserve: false,
+                    isUnmeasured: i.IsUnmeasured);
 
                 if (hasExpiring)
                 {
@@ -1586,12 +1672,14 @@ public static class RecipeEndpoints
                     ProductName: i.Product?.Name ?? "Інгредієнт",
                     Quantity: i.Quantity,
                     Unit: i.Unit,
-                    IsAvailable: availableQty >= i.Quantity,
+                    IsAvailable: availabilityStatus != "Missing",
                     AvailableQuantity: availableQty,
                     IsOptional: i.IsOptional,
                     OptionGroupKey: i.OptionGroupKey,
                     GroupLabel: i.GroupLabel,
-                    SortOrder: i.SortOrder));
+                    SortOrder: i.SortOrder,
+                    IsUnmeasured: i.IsUnmeasured,
+                    AvailabilityStatus: availabilityStatus));
             })
             .ToList();
 
@@ -1643,29 +1731,35 @@ public static class RecipeEndpoints
             .Select(i =>
             {
                 var isResolved = resolvedByIngId.TryGetValue(i.Id, out var res);
-                var requiredQty = isResolved ? res!.RequiredQuantity : i.Quantity * servings;
+                var isUnmeasured = isResolved ? res!.IsUnmeasured : i.IsUnmeasured;
+                decimal? requiredQty = isResolved
+                    ? (isUnmeasured && !i.Quantity.HasValue ? null : res!.RequiredQuantity)
+                    : (i.Quantity.HasValue ? i.Quantity.Value * servings : null);
                 var unit = isResolved ? res!.Unit : i.Unit;
                 var productId = isResolved ? res!.ProductId : i.ProductId;
                 var productName = isResolved ? res!.ProductName : (i.Product?.Name ?? "Інгредієнт");
 
-                var (availableQty, _, _) = tracker.CheckAndReserve(
+                var (availableQty, _, _, availabilityStatus) = tracker.CheckAndReserve(
                     productId,
                     productName,
                     unit,
                     requiredQty,
-                    reserve: isResolved);
+                    reserve: isResolved,
+                    isUnmeasured: isUnmeasured);
 
                 return (i, new RecipeIngredientDto(
                     ProductId: productId,
                     ProductName: string.IsNullOrWhiteSpace(productName) ? "Інгредієнт" : productName,
                     Quantity: requiredQty,
                     Unit: unit,
-                    IsAvailable: availableQty >= requiredQty,
+                    IsAvailable: availabilityStatus != "Missing",
                     AvailableQuantity: availableQty,
                     IsOptional: i.IsOptional,
                     OptionGroupKey: i.OptionGroupKey,
                     GroupLabel: i.GroupLabel,
-                    SortOrder: i.SortOrder));
+                    SortOrder: i.SortOrder,
+                    IsUnmeasured: isUnmeasured,
+                    AvailabilityStatus: availabilityStatus));
             })
             .ToList();
 
@@ -1703,7 +1797,8 @@ public static class RecipeEndpoints
         Guid ProductId,
         string ProductName,
         decimal RequiredQuantity,
-        string Unit);
+        string Unit,
+        bool IsUnmeasured = false);
 
     internal static List<ResolvedPlannedIngredient> ResolvePlannedIngredients(
         PlannedRecipe planned,
@@ -1764,22 +1859,23 @@ public static class RecipeEndpoints
             }
             else if (!blockIsOptional)
             {
-                var defaultIng = items.FirstOrDefault(i =>
+                string GetStatus(RecipeIngredient i)
                 {
-                    if (tracker == null)
-                    {
-                        return false;
-                    }
-
-                    var requiredQty = i.Quantity * servings;
-                    var (availableQty, _, _) = tracker.CheckAndReserve(
+                    if (tracker == null) return "Missing";
+                    var requiredQty = (i.Quantity ?? 0m) * servings;
+                    var (_, _, _, status) = tracker.CheckAndReserve(
                         i.ProductId,
                         i.Product?.Name,
                         i.Unit,
                         requiredQty,
-                        reserve: false);
-                    return availableQty >= requiredQty;
-                }) ?? items[0];
+                        reserve: false,
+                        isUnmeasured: i.IsUnmeasured);
+                    return status;
+                }
+
+                var defaultIng = items.FirstOrDefault(i => GetStatus(i) == "Available")
+                    ?? items.FirstOrDefault(i => GetStatus(i) == "AvailableUncertain")
+                    ?? items[0];
 
                 resolved.Add(ToResolvedPlannedIngredient(defaultIng, null, servings));
             }
@@ -1793,7 +1889,10 @@ public static class RecipeEndpoints
         ChosenIngredientSelection? sel,
         int servings)
     {
-        var baseQty = sel != null && sel.Quantity > 0m ? sel.Quantity : ing.Quantity;
+        var isUnmeasured = sel?.IsUnmeasured ?? ing.IsUnmeasured;
+        var baseQty = sel != null && sel.Quantity.HasValue && sel.Quantity.Value > 0m
+            ? sel.Quantity.Value
+            : (ing.Quantity ?? 0m);
         var unit = sel != null && !string.IsNullOrWhiteSpace(sel.Unit) ? sel.Unit.Trim() : ing.Unit;
         var productId = sel != null && sel.ProductId != Guid.Empty ? sel.ProductId : ing.ProductId;
         var productName = sel != null && !string.IsNullOrWhiteSpace(sel.ProductName)
@@ -1805,7 +1904,8 @@ public static class RecipeEndpoints
             ProductId: productId,
             ProductName: productName,
             RequiredQuantity: baseQty * servings,
-            Unit: unit);
+            Unit: unit,
+            IsUnmeasured: isUnmeasured);
     }
 
     private static ChosenIngredientSelection? FindMatchingSelection(
@@ -1855,9 +1955,9 @@ public static class RecipeEndpoints
             .Select(g =>
             {
                 var sortedItems = g
-                    .OrderBy(x => x.Dto.IsAvailable ? 0 : 1)
-                    .ThenByDescending(x => x.Dto.Quantity > 0m
-                        ? Math.Min(1m, x.Dto.AvailableQuantity / x.Dto.Quantity)
+                    .OrderBy(x => x.Dto.AvailabilityStatus == "Available" ? 0 : x.Dto.AvailabilityStatus == "AvailableUncertain" ? 1 : 2)
+                    .ThenByDescending(x => x.Dto.Quantity.HasValue && x.Dto.Quantity.Value > 0m
+                        ? Math.Min(1m, x.Dto.AvailableQuantity / x.Dto.Quantity.Value)
                         : 0m)
                     .ThenBy(x => x.Dto.SortOrder)
                     .ThenBy(x => x.Dto.ProductName, StringComparer.OrdinalIgnoreCase)
@@ -1952,18 +2052,23 @@ public static class RecipeEndpoints
                 .ToList();
         }
 
-        public (decimal AvailableQuantity, bool HasExpiringBatch, bool HasCriticalExpiringBatch) CheckAndReserve(
+        public (decimal AvailableQuantity, bool HasExpiringBatch, bool HasCriticalExpiringBatch, string AvailabilityStatus) CheckAndReserve(
             Guid productId,
             string? productName,
             string? unit,
-            decimal requiredQuantity,
-            bool reserve)
+            decimal? requiredQuantity,
+            bool reserve,
+            bool isUnmeasured = false)
         {
             var targetUnit = string.IsNullOrWhiteSpace(unit) ? "g" : unit.Trim();
             decimal totalAvailable = 0m;
+            decimal exactAvailable = 0m;
             bool hasExpiring = false;
             bool hasCriticalExpiring = false;
-            decimal remainingToReserve = reserve ? Math.Max(0m, requiredQuantity) : 0m;
+            bool hasAnyBatch = false;
+            bool hasUnopenedBatch = false;
+            decimal reqQty = requiredQuantity ?? 0m;
+            decimal remainingToReserve = (!isUnmeasured && reserve) ? Math.Max(0m, reqQty) : 0m;
 
             for (int idx = 0; idx < _batches.Count; idx++)
             {
@@ -1978,10 +2083,40 @@ public static class RecipeEndpoints
                 if (!matches)
                     continue;
 
+                if (isUnmeasured)
+                {
+                    hasAnyBatch = true;
+                    if (item.OpenedAt == null)
+                    {
+                        hasUnopenedBatch = true;
+                    }
+
+                    if (UnitHelper.TryConvertQuantity(rem, item.Unit, targetUnit, out var unmeasuredAvail))
+                    {
+                        totalAvailable += unmeasuredAvail;
+                    }
+
+                    var hours = (item.ExpiresAt - _now).TotalHours;
+                    if (hours <= 72)
+                    {
+                        hasExpiring = true;
+                        if (hours <= 24)
+                        {
+                            hasCriticalExpiring = true;
+                        }
+                    }
+                    continue;
+                }
+
                 if (!UnitHelper.TryConvertQuantity(rem, item.Unit, targetUnit, out var availableInTargetUnit))
                     continue;
 
                 totalAvailable += availableInTargetUnit;
+                if (!item.IsQuantityApproximate)
+                {
+                    exactAvailable += availableInTargetUnit;
+                }
+
                 var hoursToExpiry = (item.ExpiresAt - _now).TotalHours;
                 if (hoursToExpiry <= 72)
                 {
@@ -2004,7 +2139,21 @@ public static class RecipeEndpoints
                 }
             }
 
-            return (Math.Round(totalAvailable, 2), hasExpiring, hasCriticalExpiring);
+            string availabilityStatus;
+            if (isUnmeasured)
+            {
+                availabilityStatus = !hasAnyBatch
+                    ? "Missing"
+                    : (hasUnopenedBatch ? "Available" : "AvailableUncertain");
+            }
+            else
+            {
+                availabilityStatus = exactAvailable >= reqQty
+                    ? "Available"
+                    : (totalAvailable >= reqQty ? "AvailableUncertain" : "Missing");
+            }
+
+            return (Math.Round(totalAvailable, 2), hasExpiring, hasCriticalExpiring, availabilityStatus);
         }
 
         public void ReservePlannedRecipes(IEnumerable<PlannedRecipe> plannedRecipes)
@@ -2021,7 +2170,7 @@ public static class RecipeEndpoints
                 var resolved = ResolvePlannedIngredients(planned, this);
                 foreach (var item in resolved)
                 {
-                    CheckAndReserve(item.ProductId, item.ProductName, item.Unit, item.RequiredQuantity, reserve: true);
+                    CheckAndReserve(item.ProductId, item.ProductName, item.Unit, item.RequiredQuantity, reserve: true, isUnmeasured: item.IsUnmeasured);
                 }
             }
         }

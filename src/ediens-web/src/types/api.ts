@@ -199,7 +199,8 @@ export interface InventoryItem {
   quantity: number;
   unit: ShoppingMeasurementUnit | string;
   expiresAt: string;
-  openedAt?: string | null;
+  openedAt: string | null;
+  isQuantityApproximate: boolean;
   etag: string;
   freshnessStatus: FreshnessStatus;
   daysUntilExpiration: number;
@@ -225,7 +226,7 @@ export interface CreateInventoryItemRequest {
 
 export interface UpdateInventoryItemQuantityRequest {
   quantityDelta: number;
-  markOpened?: boolean;
+  markOpened?: boolean | null;
 }
 
 export interface NutritionTargets {
@@ -314,14 +315,18 @@ export interface ProductBarcodeDetailsResponse {
   isCached: boolean;
 }
 
+export type IngredientAvailabilityStatus = 'Available' | 'AvailableUncertain' | 'Missing';
+
 export interface RecipeIngredient {
   id?: string;
   productId: string;
   productName: string;
-  quantity: number;
+  quantity: number | null;
   unit: MeasurementUnit;
+  isUnmeasured: boolean;
   isAvailable?: boolean;
   availableQuantity?: number;
+  availabilityStatus?: IngredientAvailabilityStatus;
   isOptional?: boolean;
   optionGroupKey?: string | null;
   groupLabel?: string | null;
@@ -331,24 +336,28 @@ export interface RecipeIngredient {
 export interface RecipeIngredientRequest {
   productId?: string | null;
   productName: string;
-  quantity: number;
+  quantity: number | null;
   unit: MeasurementUnit | string;
+  isUnmeasured: boolean;
   isOptional?: boolean;
   optionGroupKey?: string | null;
   groupLabel?: string | null;
   sortOrder?: number;
   availableQuantity?: number;
   isAvailable?: boolean;
+  availabilityStatus?: IngredientAvailabilityStatus;
 }
 
 export interface ChosenIngredientSelection {
   recipeIngredientId: string;
   productId: string;
   productName: string;
-  quantity: number;
+  quantity: number | null;
   unit: MeasurementUnit | string;
+  isUnmeasured: boolean;
   optionGroupKey?: string | null;
   isOptional: boolean;
+  availabilityStatus?: IngredientAvailabilityStatus;
 }
 
 export interface Recipe {
@@ -471,10 +480,12 @@ export interface PlannedRecipeIngredientStatus {
   id?: string;
   productId: string;
   productName: string;
-  quantity: number;
+  quantity: number | null;
   unit: MeasurementUnit | string;
+  isUnmeasured?: boolean;
   isAvailable: boolean;
   availableQuantity: number;
+  availabilityStatus?: IngredientAvailabilityStatus;
   isOptional?: boolean;
   optionGroupKey?: string | null;
   groupLabel?: string | null;
@@ -520,7 +531,7 @@ export interface PreparedDishUsedIngredient {
   recipeIngredientId: string;
   productId: string;
   productName: string;
-  quantity: number;
+  quantity: number | null;
   unit: MeasurementUnit | string;
   isOptional: boolean;
   isVariant: boolean;

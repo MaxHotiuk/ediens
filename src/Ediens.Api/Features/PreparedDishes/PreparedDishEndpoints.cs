@@ -230,7 +230,8 @@ public static class PreparedDishEndpoints
                         Quantity: ing.Quantity,
                         Unit: ing.Unit,
                         OptionGroupKey: ing.OptionGroupKey,
-                        IsOptional: ing.IsOptional
+                        IsOptional: ing.IsOptional,
+                        IsUnmeasured: ing.IsUnmeasured
                     )).ToList();
 
                     resultDish = new PreparedDish
@@ -457,42 +458,63 @@ public static class PreparedDishEndpoints
                 continue;
             }
 
-            // Required OR-group without explicit selection -> pick first in-stock alternative, else first by SortOrder
+            // Required OR-group without explicit selection -> pick first Available alternative, else first AvailableUncertain, else first by SortOrder
             RecipeIngredient? defaultChoice = null;
+            RecipeIngredient? uncertainChoice = null;
             if (stockByProduct != null)
             {
                 foreach (var candidate in items)
                 {
-                    if (!stockByProduct.TryGetValue(candidate.ProductId, out var productBatches))
+                    if (!stockByProduct.TryGetValue(candidate.ProductId, out var productBatches) || productBatches.Count == 0)
                     {
                         continue;
                     }
 
-                    var neededRaw = candidate.Quantity * servings;
+                    if (candidate.IsUnmeasured)
+                    {
+                        if (productBatches.Any(b => b.OpenedAt == null))
+                        {
+                            defaultChoice = candidate;
+                            break;
+                        }
+                        uncertainChoice ??= candidate;
+                        continue;
+                    }
+
+                    var neededRaw = (candidate.Quantity ?? 0m) * servings;
                     if (!UnitHelper.TryNormalizeToBaseUnit(candidate.Unit, neededRaw, out var reqUnit, out var reqQty))
                     {
                         reqUnit = (candidate.Unit ?? "g").Trim().ToLowerInvariant();
                         reqQty = neededRaw;
                     }
 
-                    decimal avail = 0m;
+                    decimal exactAvail = 0m;
+                    decimal totalAvail = 0m;
                     foreach (var b in productBatches)
                     {
                         if (UnitHelper.TryConvertQuantity(b.Quantity, b.Unit, reqUnit, out var conv))
                         {
-                            avail += conv;
+                            totalAvail += conv;
+                            if (!b.IsQuantityApproximate)
+                            {
+                                exactAvail += conv;
+                            }
                         }
                     }
 
-                    if (avail >= reqQty)
+                    if (exactAvail >= reqQty)
                     {
                         defaultChoice = candidate;
                         break;
                     }
+                    if (totalAvail >= reqQty)
+                    {
+                        uncertainChoice ??= candidate;
+                    }
                 }
             }
 
-            resolved.Add(defaultChoice ?? items[0]);
+            resolved.Add(defaultChoice ?? uncertainChoice ?? items[0]);
         }
 
         return resolved;
@@ -526,10 +548,24 @@ public static class PreparedDishEndpoints
         CancellationToken ct)
     {
         var aggregated = new Dictionary<(Guid ProductId, string BaseUnit), (Product Product, decimal RequiredQty)>();
+        var unmeasuredByProduct = new Dictionary<Guid, (Product Product, bool IsRequired)>();
 
         foreach (var ing in resolvedIngredients)
         {
-            var rawQty = ing.Quantity * servings;
+            if (ing.IsUnmeasured)
+            {
+                if (unmeasuredByProduct.TryGetValue(ing.ProductId, out var existingU))
+                {
+                    unmeasuredByProduct[ing.ProductId] = (existingU.Product, existingU.IsRequired || !ing.IsOptional);
+                }
+                else
+                {
+                    unmeasuredByProduct[ing.ProductId] = (ing.Product, !ing.IsOptional);
+                }
+                continue;
+            }
+
+            var rawQty = (ing.Quantity ?? 0m) * servings;
             if (!UnitHelper.TryNormalizeToBaseUnit(ing.Unit, rawQty, out var baseUnit, out var baseQty))
             {
                 baseUnit = (ing.Unit ?? "g").Trim().ToLowerInvariant();
@@ -549,6 +585,31 @@ public static class PreparedDishEndpoints
 
         var missingList = new List<MissingIngredientItem>();
         var batchesByKey = new Dictionary<(Guid ProductId, string BaseUnit), List<InventoryItem>>();
+        var unmeasuredBatchesByProduct = new Dictionary<Guid, List<InventoryItem>>();
+
+        foreach (var (productId, req) in unmeasuredByProduct)
+        {
+            var candidateBatches = await db.InventoryItems
+                .Where(i => i.HouseholdId == householdId && i.ProductId == productId && i.Quantity > 0 && i.ExpiresAt >= now)
+                .OrderBy(i => i.ExpiresAt)
+                .ThenBy(i => i.CreatedAt)
+                .ToListAsync(ct);
+
+            unmeasuredBatchesByProduct[productId] = candidateBatches;
+
+            if (candidateBatches.Count == 0 && req.IsRequired)
+            {
+                missingList.Add(new MissingIngredientItem
+                {
+                    ProductId = productId,
+                    ProductName = req.Product?.Name ?? "Продукт",
+                    RequiredQuantity = 1m,
+                    AvailableQuantity = 0m,
+                    Unit = "pcs",
+                    Shortfall = 1m
+                });
+            }
+        }
 
         foreach (var (key, req) in aggregated)
         {
@@ -598,6 +659,35 @@ public static class PreparedDishEndpoints
 
         var deductedBatches = new List<CookedBatchDeduction>();
         DateTime? earliestBatchExpiry = null;
+
+        foreach (var (productId, batches) in unmeasuredBatchesByProduct)
+        {
+            if (batches.Count == 0) continue;
+
+            var openedBatch = batches.FirstOrDefault(b => b.OpenedAt != null);
+            InventoryItem chosenBatch;
+            if (openedBatch != null)
+            {
+                chosenBatch = openedBatch;
+            }
+            else
+            {
+                chosenBatch = batches[0];
+                chosenBatch.OpenedAt = now;
+                chosenBatch.IsQuantityApproximate = true;
+                chosenBatch.UpdatedAt = now;
+                if (!db.Database.IsRelational())
+                {
+                    chosenBatch.Version += 1;
+                }
+            }
+
+            var batchExpiryUtc = NormalizeUtc(chosenBatch.ExpiresAt);
+            if (!earliestBatchExpiry.HasValue || batchExpiryUtc < earliestBatchExpiry.Value)
+            {
+                earliestBatchExpiry = batchExpiryUtc;
+            }
+        }
 
         foreach (var (key, req) in aggregated)
         {
@@ -676,12 +766,12 @@ public static class PreparedDishEndpoints
 
         foreach (var ing in resolvedIngredients)
         {
-            if (ing.Product == null) continue;
+            if (ing.Product == null || !ing.Quantity.HasValue || ing.Quantity.Value <= 0m) continue;
 
-            if (!UnitHelper.TryNormalizeToBaseUnit(ing.Unit, ing.Quantity, out var baseUnit, out var baseQty))
+            if (!UnitHelper.TryNormalizeToBaseUnit(ing.Unit, ing.Quantity.Value, out var baseUnit, out var baseQty))
             {
                 baseUnit = (ing.Unit ?? "g").Trim().ToLowerInvariant();
-                baseQty = ing.Quantity;
+                baseQty = ing.Quantity.Value;
             }
 
             decimal ratio = baseUnit == "pcs"
@@ -755,16 +845,16 @@ public static class PreparedDishEndpoints
     private sealed record PreparedDishTxResult(PreparedDish Dish, bool Stacked);
 
     internal static string BuildCanonicalIngredientSignature(
-        IEnumerable<(Guid ProductId, decimal Quantity, bool IsOptional, string? OptionGroupKey)> items)
+        IEnumerable<(Guid ProductId, decimal? Quantity, bool IsOptional, string? OptionGroupKey)> items)
     {
         var parts = items
             .OrderBy(x => x.ProductId)
             .ThenBy(x => x.IsOptional)
             .ThenBy(x => (x.OptionGroupKey ?? string.Empty).Trim().ToLowerInvariant(), StringComparer.Ordinal)
-            .ThenBy(x => x.Quantity)
+            .ThenBy(x => x.Quantity ?? 0m)
             .Select(x => string.Join(":",
                 x.ProductId.ToString("N"),
-                x.Quantity.ToString("0.###", CultureInfo.InvariantCulture),
+                (x.Quantity ?? 0m).ToString("0.###", CultureInfo.InvariantCulture),
                 x.IsOptional ? "1" : "0",
                 (x.OptionGroupKey ?? string.Empty).Trim().ToLowerInvariant()));
 
@@ -786,7 +876,8 @@ public static class PreparedDishEndpoints
                 Unit: c.Unit,
                 IsOptional: c.IsOptional,
                 IsVariant: !string.IsNullOrWhiteSpace(c.OptionGroupKey),
-                OptionGroupKey: c.OptionGroupKey
+                OptionGroupKey: c.OptionGroupKey,
+                IsUnmeasured: c.IsUnmeasured
             )).ToList();
         }
         else if (dish.Recipe?.Ingredients != null && dish.Recipe.Ingredients.Count > 0)
@@ -801,7 +892,8 @@ public static class PreparedDishEndpoints
                     Unit: i.Unit,
                     IsOptional: i.IsOptional,
                     IsVariant: !string.IsNullOrWhiteSpace(i.OptionGroupKey),
-                    OptionGroupKey: i.OptionGroupKey
+                    OptionGroupKey: i.OptionGroupKey,
+                    IsUnmeasured: i.IsUnmeasured
                 )).ToList();
         }
         else

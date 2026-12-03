@@ -1035,18 +1035,40 @@ public static class ShoppingListEndpoints
 
             foreach (var item in resolved)
             {
-                tracker.CheckAndReserve(item.ProductId, item.ProductName, item.Unit, item.RequiredQuantity, reserve: true);
+                var (_, _, _, availabilityStatus) = tracker.CheckAndReserve(
+                    item.ProductId,
+                    item.ProductName,
+                    item.Unit,
+                    item.RequiredQuantity,
+                    reserve: true,
+                    isUnmeasured: item.IsUnmeasured);
 
                 var productName = item.ProductName.Trim();
-                if (string.IsNullOrWhiteSpace(productName) || item.RequiredQuantity <= 0m)
+                if (string.IsNullOrWhiteSpace(productName))
                     continue;
 
-                var rawUnit = string.IsNullOrWhiteSpace(item.Unit) ? "g" : item.Unit.Trim();
-                var rawRequired = item.RequiredQuantity;
-                if (!UnitHelper.TryNormalizeToBaseUnit(rawUnit, rawRequired, out var unit, out var required))
+                string unit;
+                decimal required;
+                if (item.IsUnmeasured)
                 {
-                    unit = rawUnit.ToLowerInvariant();
-                    required = rawRequired;
+                    if (availabilityStatus != "Missing")
+                        continue;
+
+                    unit = "pcs";
+                    required = 1m;
+                }
+                else
+                {
+                    if (item.RequiredQuantity <= 0m)
+                        continue;
+
+                    var rawUnit = string.IsNullOrWhiteSpace(item.Unit) ? "g" : item.Unit.Trim();
+                    var rawRequired = item.RequiredQuantity;
+                    if (!UnitHelper.TryNormalizeToBaseUnit(rawUnit, rawRequired, out unit, out required))
+                    {
+                        unit = rawUnit.ToLowerInvariant();
+                        required = rawRequired;
+                    }
                 }
 
                 var key = (NormalizeKeyPart(productName), NormalizeKeyPart(unit));

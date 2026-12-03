@@ -7,7 +7,7 @@ import { QuantityStepper } from '../../components/ui/QuantityStepper';
 import { InventoryItem, StorageLocation } from '../../types/api';
 import { ediensApi, EdiensApiError } from '../../api/client';
 import { toEndOfDayUtcIso } from '../../lib/storageHeuristics';
-import { Refrigerator, Archive, Snowflake, Calendar, Check, AlertCircle } from 'lucide-react';
+import { Refrigerator, Archive, Snowflake, Calendar, Check, AlertCircle, PackageOpen, PackageCheck } from 'lucide-react';
 
 export interface EditInventoryModalProps {
   isOpen: boolean;
@@ -48,6 +48,7 @@ export function EditInventoryModal({
   const [location, setLocation] = useState<StorageLocation>('Fridge');
   const [quantity, setQuantity] = useState<string>('0');
   const [expiresAt, setExpiresAt] = useState<string>('');
+  const [isOpened, setIsOpened] = useState<boolean>(false);
   const [errorQuantity, setErrorQuantity] = useState<string | null>(null);
   const [errorExpiresAt, setErrorExpiresAt] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -58,6 +59,7 @@ export function EditInventoryModal({
       setLocation(item.location);
       setQuantity(item.quantity.toString());
       setExpiresAt(item.expiresAt ? toDateInputValue(item.expiresAt) : '');
+      setIsOpened(Boolean(item.openedAt));
       setErrorQuantity(null);
       setErrorExpiresAt(null);
       setSubmitError(null);
@@ -102,6 +104,7 @@ export function EditInventoryModal({
           location,
           quantity: qtyNum,
           expiresAt: expirationDateIso,
+          markOpened: isOpened,
         },
         item.etag
       );
@@ -183,6 +186,27 @@ export function EditInventoryModal({
                 {loc.label}
               </FilterChip>
             ))}
+          </div>
+        </FormField>
+
+        {/* Opened Status Toggle */}
+        <FormField>
+          <FormLabel>Стан упаковки</FormLabel>
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            <FilterChip
+              active={!isOpened}
+              icon={<PackageCheck className="h-3.5 w-3.5" />}
+              onClick={() => setIsOpened(false)}
+            >
+              Не початий
+            </FilterChip>
+            <FilterChip
+              active={isOpened}
+              icon={<PackageOpen className="h-3.5 w-3.5" />}
+              onClick={() => setIsOpened(true)}
+            >
+              Початий
+            </FilterChip>
           </div>
         </FormField>
 

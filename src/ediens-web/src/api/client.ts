@@ -293,7 +293,7 @@ export interface UpdateInventoryItemRequest {
   quantity?: number;
   location?: StorageLocation | string;
   expiresAt?: string;
-  markOpened?: boolean;
+  markOpened?: boolean | null;
 }
 
 // ============================================================================
@@ -706,6 +706,10 @@ export const ediensApi = {
       return res.data;
     },
 
+    async delete(id: string): Promise<void> {
+      await axiosInstance.delete(`/products/${id}`);
+    },
+
     async getByBarcode(barcode: string): Promise<ProductBarcodeDetailsResponse> {
       const res = await axiosInstance.get<ProductBarcodeDetailsResponse>(`/products/barcode/${barcode}`);
       return res.data;
@@ -937,5 +941,9 @@ export const ediensApi = {
     },
   },
 };
+
+export async function deleteProduct(id: string): Promise<void> {
+  return ediensApi.products.delete(id);
+}
 
 export default ediensApi;

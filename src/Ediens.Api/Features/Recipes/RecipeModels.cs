@@ -6,14 +6,16 @@ namespace Ediens.Api.Features.Recipes;
 public record RecipeIngredientDto(
     [property: JsonPropertyName("productId")] Guid ProductId,
     [property: JsonPropertyName("productName")] string ProductName,
-    [property: JsonPropertyName("quantity")] decimal Quantity,
+    [property: JsonPropertyName("quantity")] decimal? Quantity,
     [property: JsonPropertyName("unit")] string Unit,
     [property: JsonPropertyName("isAvailable")] bool IsAvailable,
     [property: JsonPropertyName("availableQuantity")] decimal AvailableQuantity = 0,
     [property: JsonPropertyName("isOptional")] bool IsOptional = false,
     [property: JsonPropertyName("optionGroupKey")] string? OptionGroupKey = null,
     [property: JsonPropertyName("groupLabel")] string? GroupLabel = null,
-    [property: JsonPropertyName("sortOrder")] int SortOrder = 0
+    [property: JsonPropertyName("sortOrder")] int SortOrder = 0,
+    [property: JsonPropertyName("isUnmeasured")] bool IsUnmeasured = false,
+    [property: JsonPropertyName("availabilityStatus")] string AvailabilityStatus = "Missing"
 );
 
 public record RecipeRecommendationItem(
@@ -84,22 +86,24 @@ public record CookRecipeResponse(
 public record RecipeIngredientRequest(
     [property: JsonPropertyName("productId")] Guid? ProductId,
     [property: JsonPropertyName("productName")] string ProductName,
-    [property: JsonPropertyName("quantity")] decimal Quantity,
+    [property: JsonPropertyName("quantity")] decimal? Quantity,
     [property: JsonPropertyName("unit")] string Unit,
     [property: JsonPropertyName("isOptional")] bool IsOptional = false,
     [property: JsonPropertyName("optionGroupKey")] string? OptionGroupKey = null,
     [property: JsonPropertyName("groupLabel")] string? GroupLabel = null,
-    [property: JsonPropertyName("sortOrder")] int SortOrder = 0
+    [property: JsonPropertyName("sortOrder")] int SortOrder = 0,
+    [property: JsonPropertyName("isUnmeasured")] bool IsUnmeasured = false
 );
 
 public record ChosenIngredientSelection(
     [property: JsonPropertyName("recipeIngredientId")] Guid RecipeIngredientId,
     [property: JsonPropertyName("productId")] Guid ProductId,
     [property: JsonPropertyName("productName")] string ProductName,
-    [property: JsonPropertyName("quantity")] decimal Quantity,
+    [property: JsonPropertyName("quantity")] decimal? Quantity,
     [property: JsonPropertyName("unit")] string Unit,
     [property: JsonPropertyName("optionGroupKey")] string? OptionGroupKey,
-    [property: JsonPropertyName("isOptional")] bool IsOptional
+    [property: JsonPropertyName("isOptional")] bool IsOptional,
+    [property: JsonPropertyName("isUnmeasured")] bool IsUnmeasured = false
 );
 
 public record CreateOrUpdateRecipeRequest(
