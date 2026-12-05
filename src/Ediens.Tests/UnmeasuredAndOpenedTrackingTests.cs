@@ -243,4 +243,22 @@ public class UnmeasuredAndOpenedTrackingTests : IClassFixture<EdiensTestApplicat
         var delUsedResp = await client.DeleteAsync($"/api/v1/products/{usedProduct.Id}");
         Assert.Equal(HttpStatusCode.Conflict, delUsedResp.StatusCode);
     }
+
+    [Fact]
+    public async Task DeleteGlobalSeededRecipe_AllowsHouseholdMember()
+    {
+        var client = _app.CreateUserClient(DatabaseSeeder.OlegUserId);
+        var householdId = DatabaseSeeder.MainHouseholdId;
+
+        var recipes = await client.GetFromJsonAsync<List<RecipeSummaryDto>>($"/api/v1/recipes?householdId={householdId}");
+        Assert.NotNull(recipes);
+        var globalRecipe = recipes!.FirstOrDefault(r => r.HouseholdId == null);
+        Assert.NotNull(globalRecipe);
+
+        var deleteResp = await client.DeleteAsync($"/api/v1/recipes/{globalRecipe!.Id}?householdId={householdId}");
+        Assert.Equal(HttpStatusCode.NoContent, deleteResp.StatusCode);
+
+        var getResp = await client.GetAsync($"/api/v1/recipes/{globalRecipe.Id}?householdId={householdId}");
+        Assert.Equal(HttpStatusCode.NotFound, getResp.StatusCode);
+    }
 }

@@ -543,29 +543,40 @@ public static class RecipeEndpoints
 
             if (recipe.HouseholdId == null)
             {
-                return EdiensResults.ProblemDetails(
-                    StatusCodes.Status403Forbidden,
-                    "Action forbidden.",
-                    "Global seeded recipes are read-only and cannot be deleted.",
-                    ErrorCodes.ForbiddenAction,
-                    context.Request.Path);
-            }
+                var canMutateHousehold = householdId.HasValue
+                    ? await HouseholdAccessValidator.CanMutateAsync(db, householdId.Value, userId, ct)
+                    : await db.HouseholdMembers.AnyAsync(
+                        m => m.UserId == userId &&
+                             (m.Role == HouseholdAccessValidator.RoleOwner || m.Role == HouseholdAccessValidator.RoleMember),
+                        ct);
 
-            if (!await HouseholdAccessValidator.CanMutateAsync(db, recipe.HouseholdId.Value, userId, ct))
-            {
-                return EdiensResults.Forbidden(
-                    context.Request.Path,
-                    $"The authenticated user cannot delete recipes in household '{recipe.HouseholdId.Value}'.",
-                    householdId: recipe.HouseholdId.Value,
-                    requiredRole: HouseholdAccessValidator.RoleMember);
+                if (!canMutateHousehold)
+                {
+                    return EdiensResults.Forbidden(
+                        context.Request.Path,
+                        "Only household members can delete recipes.",
+                        householdId: householdId,
+                        requiredRole: HouseholdAccessValidator.RoleMember);
+                }
             }
-
-            if (householdId.HasValue && householdId.Value != recipe.HouseholdId.Value)
+            else
             {
-                return EdiensResults.Forbidden(
-                    context.Request.Path,
-                    $"Recipe '{id}' does not belong to household '{householdId.Value}'.",
-                    householdId: householdId.Value);
+                if (householdId.HasValue && householdId.Value != recipe.HouseholdId.Value)
+                {
+                    return EdiensResults.Forbidden(
+                        context.Request.Path,
+                        $"Recipe '{id}' does not belong to household '{householdId.Value}'.",
+                        householdId: householdId.Value);
+                }
+
+                if (!await HouseholdAccessValidator.CanMutateAsync(db, recipe.HouseholdId.Value, userId, ct))
+                {
+                    return EdiensResults.Forbidden(
+                        context.Request.Path,
+                        $"The authenticated user cannot delete recipes in household '{recipe.HouseholdId.Value}'.",
+                        householdId: recipe.HouseholdId.Value,
+                        requiredRole: HouseholdAccessValidator.RoleMember);
+                }
             }
 
             db.Recipes.Remove(recipe);

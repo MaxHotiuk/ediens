@@ -65,8 +65,11 @@ public class RbacAndIdorSecurityTests : IClassFixture<EdiensTestApplication>
             });
         Assert.Equal(HttpStatusCode.Forbidden, updateRes.StatusCode);
 
-        var deleteRes = await client.DeleteAsync(
-            $"/api/v1/recipes/{DatabaseSeeder.ChickenDinnerRecipeId}");
+        var outsiderClient = await _app.RegisterAndCreateClientAsync(
+            $"outsider-del-{Guid.NewGuid():N}@ediens.app",
+            "EdiensOutsider2026!");
+        var deleteRes = await outsiderClient.DeleteAsync(
+            $"/api/v1/recipes/{DatabaseSeeder.ChickenDinnerRecipeId}?householdId={DatabaseSeeder.MainHouseholdId}");
         Assert.Equal(HttpStatusCode.Forbidden, deleteRes.StatusCode);
     }
 
