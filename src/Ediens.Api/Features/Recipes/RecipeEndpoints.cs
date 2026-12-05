@@ -543,16 +543,20 @@ public static class RecipeEndpoints
 
             if (recipe.HouseholdId == null)
             {
-                var belongsToHousehold = householdId.HasValue
-                    ? await HouseholdAccessValidator.IsMemberAsync(db, householdId.Value, userId, ct)
-                    : await db.HouseholdMembers.AnyAsync(m => m.UserId == userId, ct);
+                var canMutateHousehold = householdId.HasValue
+                    ? await HouseholdAccessValidator.CanMutateAsync(db, householdId.Value, userId, ct)
+                    : await db.HouseholdMembers.AnyAsync(
+                        m => m.UserId == userId &&
+                             (m.Role == HouseholdAccessValidator.RoleOwner || m.Role == HouseholdAccessValidator.RoleMember),
+                        ct);
 
-                if (!belongsToHousehold)
+                if (!canMutateHousehold)
                 {
                     return EdiensResults.Forbidden(
                         context.Request.Path,
                         "Only household members can delete recipes.",
-                        householdId: householdId);
+                        householdId: householdId,
+                        requiredRole: HouseholdAccessValidator.RoleMember);
                 }
             }
             else
@@ -565,12 +569,13 @@ public static class RecipeEndpoints
                         householdId: householdId.Value);
                 }
 
-                if (!await HouseholdAccessValidator.IsMemberAsync(db, recipe.HouseholdId.Value, userId, ct))
+                if (!await HouseholdAccessValidator.CanMutateAsync(db, recipe.HouseholdId.Value, userId, ct))
                 {
                     return EdiensResults.Forbidden(
                         context.Request.Path,
-                        $"The authenticated user does not belong to household '{recipe.HouseholdId.Value}'.",
-                        householdId: recipe.HouseholdId.Value);
+                        $"The authenticated user cannot delete recipes in household '{recipe.HouseholdId.Value}'.",
+                        householdId: recipe.HouseholdId.Value,
+                        requiredRole: HouseholdAccessValidator.RoleMember);
                 }
             }
 
