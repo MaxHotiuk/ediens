@@ -556,6 +556,7 @@ export function RecipeDetailPage({
       <RecipeHero
         title={recipe.title}
         canModify={canModifyRecipe}
+        canDelete={Boolean(getActiveHouseholdId())}
         isPlanned={isRecipePlanned}
         isPlanBusy={isPlanBusy}
         expiringIngredientsCount={recipe.expiringIngredientsCount ?? 0}

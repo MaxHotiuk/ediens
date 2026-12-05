@@ -18,6 +18,7 @@ const ICON_BTN =
 export interface RecipeHeroProps {
   title?: string;
   canModify: boolean;
+  canDelete?: boolean;
   isPlanned: boolean;
   isPlanBusy: boolean;
   expiringIngredientsCount?: number;
@@ -32,6 +33,7 @@ export interface RecipeHeroProps {
  */
 export function RecipeHero({
   canModify,
+  canDelete,
   isPlanned,
   isPlanBusy,
   expiringIngredientsCount = 0,
@@ -79,29 +81,29 @@ export function RecipeHero({
           </button>
 
           {canModify && (
-            <>
-              <button
-                type="button"
-                onClick={onEdit}
-                aria-label="Редагувати рецепт"
-                title="Редагувати рецепт"
-                className={ICON_BTN}
-              >
-                <Pencil className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={onDelete}
-                aria-label="Видалити рецепт"
-                title="Видалити рецепт"
-                className={cn(
-                  ICON_BTN,
-                  'hover:border-[#E85D5D]/50 hover:bg-[#E85D5D]/15 hover:text-[#F3A2A2]'
-                )}
-              >
-                <Trash2 className="h-4 w-4" />
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={onEdit}
+              aria-label="Редагувати рецепт"
+              title="Редагувати рецепт"
+              className={ICON_BTN}
+            >
+              <Pencil className="h-4 w-4" />
+            </button>
+          )}
+          {(canDelete ?? canModify) && (
+            <button
+              type="button"
+              onClick={onDelete}
+              aria-label="Видалити рецепт"
+              title="Видалити рецепт"
+              className={cn(
+                ICON_BTN,
+                'hover:border-[#E85D5D]/50 hover:bg-[#E85D5D]/15 hover:text-[#F3A2A2]'
+              )}
+            >
+              <Trash2 className="h-4 w-4" />
+            </button>
           )}
         </div>
       </div>
