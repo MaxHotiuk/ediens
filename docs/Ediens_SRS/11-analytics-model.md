@@ -1,148 +1,103 @@
-# 11. Модель функціональної аналітики продукту (Functional Product Analytics Model)
+# 11. Модель функціональної аналітики продукту (Functional Metrics & Funnels)
 
-> **Статус:** Офіційний реліз розширеної інженерної специфікації (Baseline)  
-> **Версія:** 2.0.0  
-> **Модуль SRS:** Розділ 11 (Product Analytics, Zero-Waste KPIs, Funnel Mechanics & Data Aggregation)  
-> **Зв'язок із завданнями:** DOC-03, TASK-02, FR-01..FR-12, NFR-05  
-> **Стандарти:** ISO/IEC 15939 (Software measurement process), Pirate Metrics Framework (AARRR), Google HEART Framework
-
----
-
-## 1. Архітектурні принципи та цілі аналітичної моделі
-
-Аналітична модель платформи **ēdiens** спроектована для вимірювання реальної ефективності трьох взаємопов'язаних продуктових стовпів:
-1. **Зниження харчових відходів (Zero-Food-Waste Efficiency):** Кількісна оцінка відсотка врятованої їжі за рахунок своєчасного використання за правилом **FEFO** (*First Expired, First Out*).
-2. **Точність нутриціологічної дисципліни (Precision Nutrition Adherence):** Моніторинг відхилення фактичного щоденного споживання калорій, білків, жирів та вуглеводів від персоналізованих цілей.
-3. **Замкнений цикл поповнення та споживання запасів (Closed-Loop Pantry-to-Table Orchestration):** Аналіз швидкості руху продуктів від списку покупок у супермаркеті до холодильника та автоматичного списання через 1-Click Cook.
-
-### Ключові конвенції та правила збору даних:
-- **Повна ізоляція аналітичних контурів (OLTP vs OLAP):** Аналітичні розрахунки не створюють блокувань у транзакційній базі. Первинні події генеруються у межах бізнес-транзакцій через **Transactional Outbox**, а фонові воркери формують денормалізовані агрегати у таблицях `daily_macro_summary`, `daily_household_waste_summary` та `analytics_funnel_events`.
-- **Конфіденційність та анонімізація:** Усі аналітичні показники знеособлюються. Персональні ідентифікатори користувачів замінюються синтетичними хешами перед генерацією звітів.
-
-```mermaid
-flowchart LR
-    subgraph TransactionalTier ["1. Транзакційний контур (OLTP)"]
-        apiMutations["API Мутації<br/>(Batch Add, Cook, Log Meal, Sync)"] --> outboxTable[("Transactional Outbox<br/>(outbox_messages)")]
-    end
-
-    subgraph AggregationTier ["2. Контур агрегації та обчислень (OLAP)"]
-        workerAggregator["Analytics Aggregator Worker<br/>(Periodic Rollups & Event Streaming)"]
-        outboxTable --> workerAggregator
-        workerAggregator --> rollupsDB[("Аналітичні вітрини<br/>• daily_macro_summary<br/>• daily_waste_summary<br/>• funnel_conversions")]
-    end
-
-    subgraph ProductBI ["3. Продуктовий дашборд та клієнтські інсайти"]
-        rollupsDB --> mobileApp["Мобільний UI / React SPA<br/>(Тижневий макро-звіт,<br/>Кільця FEFO-ефективності)"]
-        rollupsDB --> grafanaProduct["Grafana Product Analytics<br/>(Funnel Drop-offs, Cohorts, KPI)"]
-    end
-```
+> **Статус:** Актуальна специфікація, синхронізована з усіма 10 вертикальними слайсами `Ediens.Api`  
+> **Версія:** 3.0.0  
+> **Модуль SRS:** Розділ 11 (Повний каталог 20 функціональних метрик `FM-01..FM-20` + 4 наскрізні продуктові воронки)  
+> **Зв'язок із вимогами:** FR-01..FR-12, Planned Recipes, Prepared Dishes, Gemini Vision AI (Receipt OCR & Meal Photo), NFR-05  
+> **Стандарти:** ISO/IEC 15939, AARRR (Pirate Metrics), Google HEART Framework  
+> **Пов'язані розділи:** [07. Data Model](./07-data-model.md) · [08. Resiliency (CID & RMA)](./08-resiliency-model.md) · [09. Security & Threat Model](./09-security-model.md) · [10. Deployment & Infra](./10-deployment-model.md) · [12. Monitoring & Alerting](./12-monitoring-alerting-model.md)
 
 ---
 
-## 2. Головна таблиця 15 функціональних продуктових метрик (FM-01 .. FM-15)
+## 1. Архітектура збору продуктової аналітики
 
-Нижче наведено повний перелік 15 ключових функціональних продуктових метрик платформи **ēdiens**. Кожна метрика містить математичну формулу, виміри розрізу (Dimensions), джерело подій, прив'язку до функціональних вимог (FR-01..FR-12) та цільовий орієнтир (Target KPI).
+Продуктові метрики **ēdiens** вимірюють усі чотири ключові ціннісні цикли платформи: **Zero-Food-Waste (FEFO)**, **Precision Nutrition (КБЖВ + AI Photo)**, **Closed-Loop Restocking (Список покупок + AI Receipt OCR)** та **Batch Meal Prep (`PlannedRecipe` $\to$ `PreparedDish`)**.
 
-| ID | Назва продуктової метрики | Математична формула / Правило агрегації | Виміри (Dimensions / Labels) | Тригерна API / Доменна подія | Зв'язок із FR | Цільовий KPI | Бізнес-мета та призначення |
-| :--- | :--- | :--- | :--- | :--- | :---: | :---: | :--- |
-| **FM-01** | **Inventory Batch Addition Rate** (Інтенсивність поповнення запасів) | $$\text{Count}(\text{BatchAddedEvent})$$ | `category`, `storage_location` (fridge, freezer, pantry), `input_method` (barcode, manual, receipt_sync) | `POST /api/v1/inventory/batches` (`BatchAddedEvent`) | **FR-01**, **FR-02** | $\ge 12$ партій / сім'ю на тиждень | Вимірювання регулярності ведення обліку продуктів домогосподарством. |
-| **FM-02** | **Barcode Scan Hit Ratio** (Точність розпізнавання штрих-кодів) | $$\frac{\text{Hits}}{\text{TotalScans}} \times 100\%$$ | `source` (`local_db`, `openfoodfacts`), `category`, `client_platform` (web, pwa) | `GET /api/v1/products/barcode/{code}` (`BarcodeScannedEvent`) | **FR-02** | $\ge 88\%$ успішних розпізнавань | Зниження тертя користувача при додаванні нових товарів до холодильника. |
-| **FM-03** | **Pre-Expiry Consumption Rate** (FEFO Efficiency: Відсоток вчасного споживання) | $$\frac{\sum Qty_{\text{consumed\_before\_expiry}}}{\sum Qty_{\text{total\_batches}}} \times 100\%$$ | `category`, `household_id`, `shelf_life_days_bucket` (<3d, 3-7d, >7d) | `POST /api/v1/recipes/{id}/cook` / `BatchDepletedEvent` | **FR-01**, **FR-09** | $\ge 92\%$ спожито до кінця терміну | Головна місія: запобігання псуванню запасів через пріоритет FEFO. |
-| **FM-04** | **Food Spoilage / Waste Ratio** (Коефіцієнт харчових втрат) | $$\frac{\sum \text{Grams}_{\text{expired\_discarded}}}{\sum \text{Grams}_{\text{total\_purchased}}} \times 100\%$$ | `category` (dairy, meat, produce, bakery), `household_id` | `POST /api/v1/inventory/batches/{id}/discard` (`BatchExpiredEvent`) | **FR-03**, **FR-09** | $\le 8\%$ втрат від загальної ваги | Мінімізація викинутої їжі та економія сімейного бюджету. |
-| **FM-05** | **Daily Macro Logging Adherence** (Дисципліна щоденного трекінгу КБЖВ) | $$\frac{\text{DaysWithLoggedMeals}}{7} \times 100\%$$ | `user_id`, `goal_type` (cut, maintain, bulk), `user_tenure_weeks` | `POST /api/v1/meal-logs` (`MealLoggedEvent`) | **FR-04** | $\ge 5.5$ днів / тиждень ($\ge 78\%$) | Формування сталої звички ведення харчового щоденника. |
-| **FM-06** | **Caloric & Protein Target Accuracy** (Точність попадання в макро-бюджет) | $$\Delta_M = \frac{|M_{\text{actual}} - M_{\text{target}}|}{M_{\text{target}}} \times 100\%$$ | `macro_type` (calories, protein, fat, carbs), `user_id`, `day_of_week` | `daily_macro_summary` rollup calculation | **FR-05** | $\Delta_{\text{cal}} \le 7\%$, $\Delta_{\text{protein}} \le 10\%$ | Запобігання недоїданню або переїданню відповідно до фітнес-цілей. |
-| **FM-07** | **Recipe Recommendation Match Score** (Індекс відповідності рецептів наявним запасам) | $$\text{Avg}\left(\frac{\text{AvailableIngredients}}{\text{TotalRecipeIngredients}}\right)$$ | `cuisine_type`, `prep_time_bucket` (<15m, 15-30m, >30m), `household_id` | `POST /api/v1/recipes/recommendations/smart` | **FR-06** | $\ge 82\%$ наявних інгредієнтів | Мінімізація потреби в додаткових екстрених походах до магазину. |
-| **FM-08** | **Recipe Recommendation-to-Cook Conversion Rate** (Конверсія рекомендації у приготування) | $$\frac{\text{Count}(\text{RecipesCooked})}{\text{Count}(\text{RecommendationsViewed})} \times 100\%$$ | `expiring_priority_flag` (true/false), `missing_ingredients_count` (0, 1, 2+) | `POST /api/v1/recipes/{id}/cook` (`RecipeCookedEvent`) | **FR-06**, **FR-07** | $\ge 35\%$ для рецептів з продуктами, що спливають | Оцінка ефективності алгоритму рекомендацій смарт-рецептів. |
-| **FM-09** | **Expiring Ingredient Rescue Rate** (Маса врятованих критичних інгредієнтів) | $$\sum \text{Grams}_{\text{expiring\_used\_in\_cooking}}$$ | `days_to_expiry_bucket` (0-24h, 24-48h, 48-72h), `category` | `POST /api/v1/recipes/{id}/cook` | **FR-06**, **FR-07** | $\ge 1.8\text{ кг}$ врятованих продуктів на сім'ю/тиждень | Пряма кількісна оцінка внеску системи у скорочення відходів. |
-| **FM-10** | **Missing Ingredient Auto-Cart Adoption** (Конверсія дефіциту продуктів у список покупок) | $$\frac{\text{Count}(\text{CartAdditionsFrom422})}{\text{Count}(\text{422\_InsufficientStockErrors})} \times 100\%$$ | `recipe_id`, `category`, `household_id` | `POST /api/v1/shopping-list/batch` (Source: CookModal422) | **FR-07**, **FR-08** | $\ge 65\%$ додавання відсутніх товарів | Усунення бар'єра при спробі приготувати рецепт без потрібних інгредієнтів. |
-| **FM-11** | **Household Multi-User Collaboration Index** (Коефіцієнт сімейної колаборації) | $$\text{CountDistinct}(\text{ActiveMembersPerHouseholdPerWeek})$$ | `household_size` (1, 2, 3-4, 5+), `role` (Owner, Editor) | All authenticated mutating API requests | **FR-10** | $\ge 1.8$ активних користувачів на сім'ю $\ge 2$ осіб | Перевірка мультитенантного використання замість одноосібного обліку. |
-| **FM-12** | **Shopping List Sync Completion Rate** (Відсоток викуплених та оприбуткованих товарів) | $$\frac{\text{CheckedItemsConvertedToInventory}}{\text{TotalShoppingListItems}} \times 100\%$$ | `sync_mode` (online, offline_batch), `store_trip_duration` | `POST /api/v1/households/{id}/shopping-list/sync` | **FR-08**, **FR-11** | $\ge 85\%$ запланованих покупок оприбутковано | Замкнений цикл: список покупок автоматично стає партіями в холодильнику. |
-| **FM-13** | **Concurrency Conflict Resolution Rate** (Успішність авто-вирішення конфліктів версій) | $$\frac{\text{Resolved409Merges}}{\text{Total409Conflicts}} \times 100\%$$ | `resolution_choice` (keep_mine, accept_remote, manual_merge), `entity_type` | `PATCH /api/v1/inventory/batches/{id}` | **FR-03**, **FR-10** | $\ge 95\%$ вирішення конфлікту за $< 5$ секунд | Мінімізація негативного досвіду користувачів при одночасному редагуванні. |
-| **FM-14** | **Macro Budget Overrun Override Rate** (Частота свідомого перевищення ліміту калорій) | $$\frac{\text{ForcedMealLogsAfter422}}{\text{Total422MacroBudgetWarnings}} \times 100\%$$ | `meal_slot` (breakfast, lunch, dinner, snack), `user_goal` | `POST /api/v1/meal-logs` (Header: `X-Override-Macro-Cap: true`) | **FR-04**, **FR-05** | $\le 20\%$ примусових перелімітів | Запобігання зривам у дієті при збереженні гнучкості користувача. |
-| **FM-15** | **Time-to-First-Cooked-Meal** (Час до першого приготованого рецепта в онбордингу) | $$T_{\text{FirstCook}} - T_{\text{Registration}} \text{ (хвилини)}$$ | `acquisition_channel`, `household_type` (single, family) | `POST /api/v1/recipes/{id}/cook` | **FR-01**, **FR-07** | $\le 45$ хвилин для 60% нових користувачів | Швидкість досягнення «Ага!-моменту» (Aha! Moment) новим користувачем. |
+Збір відбувається без блокування OLTP-запитів:
+- Доменні події фіксуються транзакційно у `outbox_messages` та денній вітрині `daily_nutrition_summaries` (таблиця вже реалізована в `EdiensDbContext`).
+- Усі аналітичні виміри агрегуються за знеособленими ідентифікаторами та візуалізуються у Grafana / клієнтському дашборді (`GET /api/v1/nutrition/progress`, `GET /api/v1/nutrition/history`).
 
 ---
 
-## 3. Наскрізні конверсійні воронки продукту (End-to-End Product Funnels)
+## 2. Повний каталог функціональних метрик продукту (усі 20 метрик `FM-01` .. `FM-20`)
 
-### 3.1 Воронка 1: Нульові відходи — «Від холодильника до приготованої страви» (Zero-Waste Funnel)
+| ID | Назва функціональної метрики | Формула / Правило агрегації | Виміри (Dimensions / Labels) | Джерело (API / Таблиця) | Зв'язок із FR | Цільовий KPI | Бізнес-призначення |
+| :-: | :--- | :--- | :--- | :--- | :---: | :---: | :--- |
+| **FM-01** | **Inventory Batch Addition Rate** | $\text{Count}(\text{InventoryItemCreated})$ / сім'ю / тиждень | `location` (`Fridge`, `Freezer`, `Pantry`), `input_method` (`manual`, `barcode`, `receipt_ai`, `shopping_transfer`) | `POST /api/v1/inventory/items` (`inventory_items`) | **FR-01** | $\ge 12$ партій / тиждень | Регулярність ведення домашнього обліку запасів. |
+| **FM-02** | **Barcode Scan Hit Ratio** | $\frac{\text{FoundInLocalOrOFF}}{\text{TotalBarcodeLookups}} \times 100\%$ | `data_source` (`LocalDatabase`, `OpenFoodFacts`, `Stub482`), `is_cached` | `GET /api/v1/products/barcode/{code}` (`products`) | **FR-03** | $\ge 88\%$ | Зниження тертя при додаванні упакованих товарів. |
+| **FM-03** | **Pre-Expiry Consumption Rate (FEFO)** | $\frac{\sum Qty_{\text{consumed before ExpiresAt}}}{\sum Qty_{\text{total depleted}}} \times 100\%$ | `location`, `shelf_life_bucket` (<3d, 3-7d, >7d), `household_id` | `inventory_items`, `POST /recipes/{id}/cook`, `PATCH /inventory/items/{id}` | **FR-02**, **FR-08** | $\ge 92\%$ | Головна метрика ефективності FEFO-пріоритизації. |
+| **FM-04** | **Food Spoilage / Waste Ratio** | $\frac{\sum \text{NormGrams}_{\text{expired/discarded}}}{\sum \text{NormGrams}_{\text{added}}} \times 100\%$ *(нормалізація: `1 ml ≈ 1 g`, `'pcs'` за довідником ваги шт. або розріз за `unit`)* | `location`, `unit`, `product_category`, `is_opened` | `DELETE /api/v1/inventory/items/{id}` (expired), `prepared_dishes` | **FR-02**, **FR-11** | $\le 8\%$ | Кількісне скорочення харчових відходів. |
+| **FM-05** | **Opened & Approximate Stock Tracking Rate** | $\frac{\text{Count}(\text{OpenedAt IS NOT NULL} \lor \text{IsQuantityApproximate})}{\text{TotalActiveInventoryItems}} \times 100\%$ | `location`, `unit` (`g`, `ml`, `pcs`) | `inventory_items` (`OpenedAt`, `IsQuantityApproximate`) | **FR-01**, **FR-02** | $\ge 35\%$ відкритих / базових товарів | Точніший контроль відкритих упаковок і неміряних продуктів («на око»). |
+| **FM-06** | **Daily Macro Logging Adherence** | $\frac{\text{DaysWithMealsCount} \ge 1}{7} \times 100\%$ | `user_id` (hashed), `meal_type` (`Breakfast`, `Lunch`, `Dinner`, `Snack`) | `POST /api/v1/meals/log`, `daily_nutrition_summaries` | **FR-05** | $\ge 78\%$ ($\ge 5.5$ днів/тиж) | Стійкість звички щоденного трекінгу харчування. |
+| **FM-07** | **Caloric & Protein Target Accuracy** | $\Delta_M = \frac{|M_{\text{actual}} - M_{\text{target}}|}{M_{\text{target}}} \times 100\%$ | `macro_type` (`calories`, `protein`, `fat`, `carbs`), `day_of_week` | `daily_nutrition_summaries`, `nutrition_targets` | **FR-04**, **FR-06** | $\Delta_{\text{cal}} \le 7\%$, $\Delta_{\text{P}} \le 10\%$ | Реальна точність дотримання персональних цілей КБЖВ. |
+| **FM-08** | **AI Meal Photo Estimation Conversion** | $\frac{\text{Count}(\text{MealLog SourceType = 'PhotoAi'})}{\text{Count}(\text{AnalyzeMealPhotoCalls})} \times 100\%$ | `confidence` (`high`, `medium`, `low`), `is_cached`, `suggested_meal_type` | `POST /api/v1/ai/meals/analyze-photo` $\to$ `POST /api/v1/meals/log` | **FR-05**, AI Vision | $\ge 65\%$ збережених оцінок | Корисність та швидкість фото-логування через Gemini Vision. |
+| **FM-09** | **Macro Budget Overrun Frequency** | $\frac{\text{Days}(\text{TotalCalories} > 1.1 \cdot \text{TargetCalories})}{\text{TotalLoggedDays}} \times 100\%$ | `macro_type`, `meal_type` | `daily_nutrition_summaries` | **FR-04**, **FR-06** | $\le 15\%$ днів | Виявлення системних перевищень калорійності. |
+| **FM-10** | **Smart Recipe Match Score** | $\text{Avg}\left(\frac{\text{AvailableIngredients}}{\text{RequiredIngredients}}\right)$ | `prep_time_bucket` (<15m, 15-30m, >30m), `has_expiring_boost` | `GET /api/v1/recipes/recommendations` | **FR-07** | $\ge 82\%$ | Релевантність алгоритму рекомендацій до вмісту холодильника. |
+| **FM-11** | **Recommendation-to-Cook Conversion** | $\frac{\text{Count}(\text{RecipeCooked})}{\text{Count}(\text{RecommendationsViewed})} \times 100\%$ | `missing_ingredients_count` (0, 1, 2+), `expiring_priority` | `POST /api/v1/recipes/{id}/cook` | **FR-07**, **FR-08** | $\ge 35\%$ | Конверсія порад системи у реальне приготування. |
+| **FM-12** | **Expiring Ingredient Rescue Mass** | $\sum \text{NormGrams}_{\text{items with } T \le 48\text{h used in cook}}$ *(нормалізація `ml`/`pcs` $\to$ `g`)* | `days_to_expiry_bucket` (0-24h, 24-48h), `unit`, `location` | `POST /api/v1/recipes/{id}/cook`, `inventory_items` | **FR-02**, **FR-08** | $\ge 1.8\text{ кг}$ / сім'ю / тиждень | Прямий вимірюваний екологічний та фінансовий ефект. |
+| **FM-13** | **Planned Recipe Execution Rate** | $\frac{\text{Count}(\text{PlannedRecipeConsumed})}{\text{Count}(\text{PlannedRecipeCreated})} \times 100\%$ | `servings_bucket` (1, 2-3, 4+), `has_chosen_alternatives` | `/api/v1/households/{id}/planned-recipes/*` (`planned_recipes`) | **FR-07**, **FR-08** | $\ge 70\%$ | Ефективність тижневого планування меню. |
+| **FM-14** | **Prepared Dish Portion Utilization** | $\frac{\sum (\text{TotalServings} - \text{RemainingServings}_{\text{at expiry}})}{\sum \text{TotalServings}} \times 100\%$ | `total_servings`, `expired_flag`, `household_size` | `/api/v1/households/{id}/prepared-dishes/*`, `POST .../meals/eat` | **FR-05**, **FR-08** | $\ge 90\%$ спожитих порцій | Мінімізація псування вже приготованих страв (meal prep). |
+| **FM-15** | **Planned-to-Shopping Auto-Sync Adoption** | $\frac{\text{Count}(\text{SyncFromPlannedCalls})}{\text{ActivePlanningHouseholds/Week}}$ | `auto_added_items_count`, `household_id` | `POST /api/v1/households/{id}/shopping-list/sync-from-planned`, `GET .../smart` | **FR-10** | $\ge 60\%$ активних сімей | Зв'язка планування рецептів з автоматичним кошиком покупок. |
+| **FM-16** | **Shopping-to-Inventory Transfer Rate** | $\frac{\text{Count}(\text{IsImportedToInventory = true})}{\text{Count}(\text{IsPurchased = true})} \times 100\%$ | `sync_mode` (`online`, `offline_batch`), `items_per_trip` | `POST .../shopping-list/sync`, `POST .../transfer-to-inventory` | **FR-10**, **FR-12** | $\ge 85\%$ | Повнота замкненого циклу «список покупок $\to$ холодильник». |
+| **FM-17** | **AI Receipt OCR Commit Conversion** | $\frac{\text{Count}(\text{ReceiptCommitCalls})}{\text{Count}(\text{ReceiptAnalyzeCalls})} \times 100\%$ | `photos_count` (1, 2+), `items_extracted_bucket`, `is_cached` | `POST .../receipt/analyze` $\to$ `POST .../receipt/commit` | **FR-01**, AI Vision | $\ge 75\%$ підтверджених чеків | Якість та зручність автоматичного оприбуткування чеків. |
+| **FM-18** | **Receipt Alias Auto-Match Learning Rate** | $\frac{\text{Count}(\text{MatchedByProductReceiptAlias})}{\text{Count}(\text{TotalFoodReceiptLines})} \times 100\%$ | `household_tenure_weeks`, `match_confidence` | `product_receipt_aliases`, `POST .../receipt/analyze` | AI Vision, Catalog | $\ge 55\%$ після 4-го чека | Ефект самонавчання словника аліасів чеків домогосподарства. |
+| **FM-19** | **Multi-User Collaboration & Conflict Resolution** | $\text{Avg}(\text{ActiveMembersPerHousehold/Wk})$ та $\frac{\text{Resolved409}}{\text{Total409}}$ | `household_size`, `role` (`Owner`, `Member`, `Guest`), `entity_type` (`inventory_items`, `prepared_dishes`) | `household_members`, `PATCH /inventory/items/{id}`, `PATCH .../prepared-dishes/{id}` | **FR-09**, **FR-01** | $\ge 1.8$ учасників/сім'ю; $\ge 95\%$ успішних 409-повторів | Підтвердження реальної сімейної колаборації та плавності OCC. |
+| **FM-20** | **Time-to-First-Value (Activation)** | $T_{\text{FirstCookOrMealLog}} - T_{\text{UserRegistered}}$ (хв) | `first_action_type` (`barcode`, `receipt_ai`, `meal_photo`, `cook`) | `users.CreatedAt`, `meal_logs.CreatedAt`, `prepared_dishes.CreatedAt` | **FR-01**, **FR-05**, **FR-08** | $\le 30$ хв для $\ge 60\%$ нових користувачів | Швидкість досягнення першої цінності при онбордингу. |
 
-Головна мета воронки — своєчасне виявлення продуктів із критичним терміном придатності ($T \le 48\text{ годин}$) та їх трансформація у приготовану страву до настання псування.
+---
+
+## 3. Наскрізні продуктові воронки (4 ключові воронки)
+
+> **Примітка:** Відсотки конверсії на діаграмах нижче є **цільовими бенчмарками (Target Benchmarks)** для моніторингу після запуску, а не історичною продакшн-телеметрією.
+
+### 3.1 Воронка 1: Zero-Waste FEFO — «Від холодильника до порятунку продукту»
+Об'єднує метрики: **FM-01 $\to$ FM-05 $\to$ FM-10 $\to$ FM-11 $\to$ FM-03 / FM-12**.
 
 ```mermaid
 flowchart TD
-    Step1["Крок 1: Додавання партії до запасів (FM-01)<br/><i>База: 100% (Партії зі строком T <= 48h)</i>"]
-    -->|82% переглядів сповіщення| Step2["Крок 2: Отримання пуш-сповіщення FEFO<br/><i>«Термін молока та яєць спливає через 24 години»</i>"]
-    -->|68% переходів у додаток| Step3["Крок 3: Перегляд розумних рецептів (FM-07)<br/><i>Список фільтровано за пріоритетом FEFO</i>"]
-    -->|42% вибору рецепта| Step4["Крок 4: Клік на кнопку «1-Click Cook» (FM-08)<br/><i>Перевірка наявності та пропорцій</i>"]
-    -->|38% фінальної конверсії| Step5["Крок 5: Атомарне списання та порятунок їжі (FM-09)<br/><i>Продукти врятовано від смітника!</i>"]
-
-    classDef normal fill:#18181b,stroke:#38bdf8,stroke-width:2px,color:#f4f4f5;
-    classDef success fill:#064e3b,stroke:#10b981,stroke-width:2px,color:#ecfdf5;
-    class Step1,Step2,Step3,Step4 normal;
-    class Step5 success;
+    S1["1. Додавання партій у холодильник (FM-01, FM-05)<br/><i>100% партій із терміном T <= 48h</i>"]
+    -->|Target 82%| S2["2. Перегляд FEFO-індикатора / Сповіщення (FR-02, FR-11)<br/><i>Критичний бейдж <= 24h або <= 48h</i>"]
+    -->|Target 68%| S3["3. Відкриття Smart Recommendations (FM-10)<br/><i>Ранжування з бустом expiring stock</i>"]
+    -->|Target 44%| S4["4. Запуск 1-Click Cook / Planned Consume (FM-11, FM-13)<br/><i>Атомарне FEFO-списання інгредієнтів</i>"]
+    -->|Target 40%| S5["5. Продукт врятовано до псування (FM-03, FM-12)<br/><i>Food Waste Ratio <= 8% (FM-04)</i>"]
 ```
+- **Головний drop-off & важіль:** Найбільша втрата між кроками 3 $\to$ 4 (~24%) через довгий час приготування або брак 1–2 інгредієнтів; важіль — пріоритизація швидких рецептів (< 20 хв) та альтернативних груп інгредієнтів (`OptionGroupKey`).
 
-#### Покроковий аналіз дроп-офів (Drop-off Analysis):
-1. **Від Кроку 1 до Кроку 2 (Втрата 18%):** Причина — вимкнені системні повідомлення або відсутність дозволу на Web Push у браузері.
-   *Оптимізація:* Впровадження in-app бейджів-нагадувань на головній панелі та щоденного зведення в Telegram.
-2. **Від Кроку 2 до Кроку 3 (Втрата 14%):** Користувач побачив сповіщення, але не має часу відкрити додаток одразу.
-   *Оптимізація:* Deep-linking безпосередньо на екран рекомендованих рецептів із одного кліка по пуш-повідомленню.
-3. **Від Кроку 3 до Кроку 4 (Втрата 26%):** Рекомендовані страви вимагають занадто багато часу на приготування або бракує 2-3 додаткових інгредієнтів.
-   *Оптимізація:* Пріоритизація рецептів категорії «Швидка вечеря до 15 хвилин» та підтримка смарт-замін (наприклад, сметана замість вершків).
-4. **Від Кроку 4 до Кроку 5 (Втрата 4%):** Конфлікт блокування `409 Conflict` (партнер уже використав ці продукти) або раптова відсутність електрики/газу.
-
----
-
-### 3.2 Воронка 2: Прецизійне харчування — «Від сканування штрих-коду до щоденного макро-таргету» (Precision Nutrition Funnel)
-
-Мета воронки — забезпечення мінімальних часових витрат користувача на точне ведення щоденника КБЖВ без відмови від трекінгу через втому чи рутину.
+### 3.2 Воронка 2: Precision Nutrition & AI Photo — «Від фото/штрих-коду до цілі КБЖВ»
+Об'єднує метрики: **FM-02 / FM-08 $\to$ FM-06 $\to$ FM-09 $\to$ FM-07**.
 
 ```mermaid
 flowchart TD
-    StepA["Крок 1: Сканування штрих-коду EAN-13 (FM-02)<br/><i>База: 100% сканувань їжі під час перекусу/обіду</i>"]
-    -->|91% успішних пошуків у кеші/API| StepB["Крок 2: Авто-заповнення КБЖВ на 100г<br/><i>Нуль ручного введення білків/калорій</i>"]
-    -->|84% підтвердження порції| StepC["Крок 3: Внесення прийому їжі у щоденник (FM-05)<br/><i>Створено запис meal_logs</i>"]
-    -->|79% перевірки балансу| StepD["Крок 4: Валідація ліміту макросів (FM-14)<br/><i>Індикатор макро-кільця: Зелена зона</i>"]
-    -->|72% денної дисципліни| StepE["Крок 5: Добовий таргет досягнуто +/- 5% (FM-06)<br/><i>Ціль дня по калоріях та білках виконана!</i>"]
-
-    classDef normal fill:#18181b,stroke:#38bdf8,stroke-width:2px,color:#f4f4f5;
-    classDef success fill:#064e3b,stroke:#10b981,stroke-width:2px,color:#ecfdf5;
-    class StepA,StepB,StepC,StepD normal;
-    class StepE success;
+    N1["1. Вхід у логування: Штрих-код (FM-02) або AI Фото страви (FM-08)<br/><i>100% спроб швидкого запису їжі</i>"]
+    -->|Target 89%| N2["2. Авто-розпізнавання КБЖВ та компонентів<br/><i>Local/OFF каталог або Gemini Vision JSON</i>"]
+    -->|Target 76%| N3["3. Підтвердження порції та запис у meal_logs (FM-06)<br/><i>Синхронне оновлення daily_nutrition_summaries</i>"]
+    -->|Target 71%| N4["4. Контроль залишку макро-бюджету (FM-09)<br/><i>Перевірка відсутності системного переліміту</i>"]
+    -->|Target 66%| N5["5. Досягнення добової цілі КБЖВ +/- 7% (FM-07)<br/><i>Стабільна дисципліна >= 5.5 днів/тиждень</i>"]
 ```
+- **Головний drop-off & важіль:** Втрата на кроках 2 $\to$ 3 (~13%) через сумніви в оцінці ваги або низьку `confidence` AI; важіль — швидке редагування ваги компонентів перед збереженням та кешування повторів.
 
-#### Покроковий аналіз дроп-офів:
-1. **Від Кроку 1 до Кроку 2 (Втрата 9%):** Невідомий локальний штрих-код (наприклад, крафтова випічка або локальна кулінарія супермаркету), відсутній у базі OpenFoodFacts.
-   *Оптимізація:* Форма швидкого створення «Кастомний продукт за 3 кліки» з інтелектуальним підбором аналога за категорією.
-2. **Від Кроку 2 до Кроку 3 (Втрата 7%):** Користувач не знає точної ваги страви в грамах через відсутність кухонних ваг.
-   *Оптимізація:* Підтримка інтуїтивних одиниць виміру («1 склянка», «1 шматок», «столова ложка», «пачка»).
-3. **Від Кроку 3 до Кроку 4 (Втрата 5%):** Отримання попередження про перевищення добового ліміту жирів чи вуглеводів.
-   *Оптимізація:* Пропозиція зменшити рекомендований розмір порції безпосередньо у діалоговому вікні.
-
----
-
-### 3.3 Воронка 3: Замкнений цикл поповнення — «Від дефіциту інгредієнтів до поповнення холодильника» (Closed-Loop Restocking Funnel)
-
-Мета воронки — безшовне перетворення відмови у приготуванні рецепта через брак інгредієнтів на автоматично сформований список покупок та його подальше оприбуткування після повернення з магазину.
+### 3.3 Воронка 3: Closed-Loop Restocking & AI Receipt OCR — «Від плану меню до поповнення холодильника»
+Об'єднує метрики: **FM-13 $\to$ FM-15 $\to$ FM-16 $\to$ FM-17 / FM-18 $\to$ FM-01**.
 
 ```mermaid
 flowchart TD
-    StepX["Крок 1: Блокування списання через нестачу (422)<br/><i>«Бракує 150г сиру для приготування лазаньї»</i>"]
-    -->|74% згоди користувача| StepY["Крок 2: Авто-додавання дефіциту до списку покупок (FM-10)<br/><i>1-Click «Додати відсутні товари в кошик»</i>"]
-    -->|66% відвідування магазину| StepZ["Крок 3: Офлайн-відмітка куплених товарів у супермаркеті<br/><i>IndexedDB кеш без доступу до інтернету</i>"]
-    -->|62% завершення походу| StepW["Крок 4: Пакетна синхронізація списку покупок (FM-12)<br/><i>POST /shopping-list/sync при появі зв'язку</i>"]
-    -->|58% повного циклу| StepV["Крок 5: Авто-оприбуткування купленого в інвентар (FM-01)<br/><i>Партії з новими термінами FEFO у холодильнику!</i>"]
-
-    classDef normal fill:#18181b,stroke:#38bdf8,stroke-width:2px,color:#f4f4f5;
-    classDef success fill:#064e3b,stroke:#10b981,stroke-width:2px,color:#ecfdf5;
-    class StepX,StepY,StepZ,StepW normal;
-    class StepV success;
+    R1["1. Планування рецептів на тиждень (FM-13)<br/><i>POST /planned-recipes</i>"]
+    -->|Target 72%| R2["2. Авто-генерація списку покупок (FM-15)<br/><i>POST /shopping-list/sync-from-planned</i>"]
+    -->|Target 65%| R3["3. Покупки в магазині + Offline Sync (FM-16)<br/><i>POST /shopping-list/sync (LWW Version)</i>"]
+    -->|Target 58%| R4["4. Сканування чека Gemini AI + Alias Match (FM-17, FM-18)<br/><i>POST /receipt/analyze -> product_receipt_aliases</i>"]
+    -->|Target 54%| R5["5. Атомарний імпорт у холодильник (FM-01, FM-16)<br/><i>POST /receipt/commit або /transfer-to-inventory</i>"]
 ```
+- **Головний drop-off & важіль:** Втрата на кроках 3 $\to$ 4 (~7%) через нечіткі довгі чеки або скорочення в назвах товарів; важіль — мульти-фото завантаження чека та самонавчання `product_receipt_aliases` (`FM-18`).
 
-#### Покроковий аналіз дроп-офів:
-1. **Від Кроку 1 до Кроку 2 (Втрата 26%):** Користувач вирішує готувати іншу страву з тих, на які інгредієнтів вистачає на 100%.
-2. **Від Кроку 2 до Кроку 3 (Втрата 8%):** Похід до магазину відкладається або товар купується без використання додатку.
-3. **Від Кроку 3 до Кроку 4 (Втрата 4%):** Збій під час синхронізації через повний розряд смартфона або закриття вкладки до виходу в онлайн.
-   *Оптимізація:* Background Sync API через Service Worker, що гарантує відправку буфера одразу при підключенні до домашнього Wi-Fi.
-4. **Крок 5 (Фінал):** Куплені продукти миттєво з'являються у холодильнику з автоматично розрахованими середніми термінами придатності, розблоковуючи бажаний рецепт.
+### 3.4 Воронка 4: Batch Meal Prep — «Від приготування на кілька днів до 100% утилізації порцій»
+Об'єднує метрики: **FM-13 $\to$ FM-11 $\to$ FM-14 $\to$ FM-06 $\to$ FM-04**.
+
+```mermaid
+flowchart TD
+    P1["1. Вибір рецепта на N >= 3 порцій (FM-13)<br/><i>Планування заготовки їжі</i>"]
+    -->|Target 78%| P2["2. Приготування та створення PreparedDish (FM-11)<br/><i>POST /prepared-dishes (TotalServings, ExpiresAt)</i>"]
+    -->|Target 74%| P3["3. Списання порцій протягом 2–4 днів (FM-14, FM-19)<br/><i>POST /households/{id}/meals/eat (xmin OCC)</i>"]
+    -->|Target 70%| P4["4. Авто-облік КБЖВ у щоденнику (FM-06)<br/><i>MealLog SourceType = PreparedDish</i>"]
+    -->|Target 67%| P5["5. Повна утилізація порцій без псування (FM-14 >= 90%, FM-04 <= 8%)"]
+```
+- **Головний drop-off & важіль:** Втрата на кроках 3 $\to$ 5 (~7%) через забуті залишки порцій на 4–5-й день; важіль — відображення `PreparedDish` у FEFO-стрічці на головному екрані з бейджем `ExpiresAt`.
