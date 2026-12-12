@@ -45,8 +45,7 @@ flowchart TB
      - `process_cpu_seconds_total` з `Process.GetCurrentProcess().TotalProcessorTime.TotalSeconds` (реальний counter);
      - `process_working_set_bytes` з `Process.GetCurrentProcess().WorkingSet64` (реальний gauge);
      - `http_requests_total{status="200"} 1` та `inventory_concurrency_conflicts_total 0` (поки статичні заглушки в `Program.cs`).
-3. **Розрив між `alert_rules.yml` / `ediens_overview.json` і поточними експортерами:**
-   - Файли [`alert_rules.yml`](../../infra/monitoring/prometheus/alert_rules.yml) та [`ediens_overview.json`](../../infra/monitoring/grafana/dashboards/ediens_overview.json) вже містять правила та панелі для розширених метрик (`http_server_*`, `npgsql_*`, `pg_stat_*`, `redis_*`, `ediens_outbox_*`, `node_filesystem_*`, `probe_success`), але відповідні sidecar-експортери (`postgres_exporter`, `redis_exporter`, `node_exporter`, `blackbox_exporter`) та OpenTelemetry SDK у `Ediens.Api` ще не підключені в `compose.monitoring.yaml` / `Program.cs`.
+3. **Розрив між `alert_rules.yml` / `ediens_overview.json` і поточними експортерами:** Розширені метрики (`OM-05`..`OM-16` у таблиці нижче) вже прописані в [`alert_rules.yml`](../../infra/monitoring/prometheus/alert_rules.yml) та [`ediens_overview.json`](../../infra/monitoring/grafana/dashboards/ediens_overview.json), але відповідні OpenTelemetry SDK у `Ediens.Api` та sidecar-експортери у `compose.monitoring.yaml` ще не підключені.
 
 ---
 
@@ -98,14 +97,14 @@ flowchart TB
 
 ### 4.1 Critical (`AL-01`, `AL-03`, `AL-04`, `AL-07`, `AL-10`)
 - **`AL-01` (`HighHttp5xxErrorRate`):** Перевірити логи `docker compose logs --tail=200 ediens-api | grep -iE "fail|crit|exception"`, перевірити `/health` (`curl -s http://localhost:8089/health`); якщо збій після релізу — відкотити коміт (`git checkout HEAD~1 && docker compose -f compose.yaml up -d --build`).
-- **`AL-03` (`EdiensApiDown`):** Перевірити `docker compose ps` та `docker inspect ediens-api --format '{{.State.OOMKilled}} {{.State.ExitCode}}'`; перевірити готовність БД (`docker compose exec ediens-postgres pg_isready`); перезапустити `docker compose restart ediens-api ediens-web`.
+- **`AL-03` (`EdiensApiDown`):** Перевірити `docker compose ps` та `docker inspect ediens-api --format '{{.State.OOMKilled}} {{.State.ExitCode}}'`; перевірити готовність БД (`docker compose exec postgres pg_isready -U postgres -d ediens`); перезапустити `docker compose restart ediens-api ediens-web`.
 - **`AL-04` (`PostgresConnectionPoolExhaustion`):** Перевірити сесії `SELECT count(*), state FROM pg_stat_activity GROUP BY state;`, завершити завислі `idle in transaction` (`pg_terminate_backend(pid)`), перевірити повільні запити.
-- **`AL-07` (`RedisMemorySaturation`):** Перевірити пам'ять `docker compose exec ediens-redis redis-cli info memory` та `--bigkeys`, очистити тимчасові AI/barcode кеші (`Ediens:ai:*`, `Ediens:product:barcode:*`), не видаляючи `Ediens:jwt:revoked_*`.
+- **`AL-07` (`RedisMemorySaturation`):** Перевірити пам'ять `docker compose exec redis redis-cli info memory` та `--bigkeys`, очистити тимчасові AI/barcode кеші (`Ediens:ai:*`, `Ediens:product:barcode:*`), не видаляючи `Ediens:jwt:revoked_*`.
 - **`AL-10` (`HostDiskSpaceExhaustion`):** Перевірити `df -h /`, `docker system df`, очистити невикористані образи (`docker image prune -af && docker builder prune -af`, без `--volumes`).
 
 ### 4.2 Warning (`AL-02`, `AL-05`, `AL-06`, `AL-08`, `AL-09`)
 - **`AL-02` (`HighApiLatencyP95`):** Знайти повільний маршрут у Prometheus, перевірити довгі SQL у `pg_stat_activity` та затримки зовнішніх викликів (Gemini / Open Food Facts).
-- **`AL-05` (`PostgresDeadlocksDetected`):** Перевірити `docker compose logs ediens-postgres | grep -A 10 "deadlock detected"` та впорядкувати блокування рядків в одній послідовності.
-- **`AL-06` (`OutboxProcessingLagHigh`):** Перевірити `SELECT "Id", "EventType", "RetryCount", "ErrorMessage" FROM outbox_messages WHERE "Status" = 'PENDING';` і перевести биті повідомлення в `FAILED`.
+- **`AL-05` (`PostgresDeadlocksDetected`):** Перевірити `docker compose logs postgres | grep -A 10 "deadlock detected"` та впорядкувати блокування рядків в одній послідовності.
+- **`AL-06` (`OutboxProcessingLagHigh`):** Перевірити `SELECT "Id", "EventType", "RetryCount", "ErrorMessage" FROM outbox_messages WHERE "Status" = 'PENDING';` і перевести пошкоджені повідомлення в `FAILED` (`[Not Implemented / Open Gap]`: наразі фоновий консюмер відсутній).
 - **`AL-08` (`HighInventoryConcurrencyConflicts`):** Перевірити, чи клієнт оновлює `ETag` після `409 Conflict` на `inventory_items` / `prepared_dishes`.
 - **`AL-09` (`RateLimiterAbuseSpike`):** Проаналізувати IP-адреси з `429` у `/var/log/nginx/access.log` контейнера `ediens-web` та заблокувати джерело флуду на периметрі.

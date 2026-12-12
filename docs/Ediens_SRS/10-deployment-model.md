@@ -22,7 +22,7 @@
 flowchart TB
     subgraph External ["Зовнішні клієнти, CI/CD та SaaS API"]
         Users["<b>End Users</b><br/>Web Browser / Mobile PWA<br/>(React 19 SPA)"]
-        GH["<b>GitHub Actions CI/CD</b><br/>Job: verify (./scripts/verify.sh)<br/>Job: deploy (main / develop)"]
+        GH["<b>GitHub Actions CI/CD</b><br/>Job: verify (./scripts/verify.sh)<br/>Job: deploy (checkout main)"]
         Gemini["<b>Google Gemini Vision API</b><br/>gemini-3.8-flash + Fallbacks<br/>(Meal Photo & Receipt OCR)"]
         OFF["<b>Open Food Facts API</b><br/>world.openfoodfacts.org<br/>(EAN-8/13 Nutrition Lookup)"]
     end
@@ -110,6 +110,14 @@ flowchart TB
 ## 4. Порядок запуску, перевірка здоров'я та обмеження поточної конфігурації
 
 1. **Залежності запуску (`depends_on`):** `ediens-postgres` та `ediens-redis` проходять healthcheck першими $\to$ стартує `ediens-api` (виконує `MigrateAsync()` та `DbInitializer.SeedAsync()`) $\to$ після `/health == 200` стартує `ediens-web`.
-2. **Відомі аспекти поточної конфігурації:**
-   - У `compose.yaml` порти `5432` та `6379` опубліковані на хост (`${POSTGRES_PORT:-5432}:5432`, `${REDIS_PORT:-6379}:6379`) для локальної розробки — перед відкриттям хоста в публічну мережу їх слід обмежити до `127.0.0.1` або прибрати з `ports:`.
+2. **Відомі аспекти та резервне копіювання:**
+   - У `compose.yaml` та `compose.monitoring.yaml` порти `5432`, `6379`, `8089`, `9090`, `9093`, `3000` опубліковані на хості (деталі ризиків та харденінгу див. у [09-security-model.md — `T-02`](./09-security-model.md#3-план-помякшення-15-найкритичніших-загроз-mitigation-plan)), а `CorsSettings__AllowedOrigins` і TLS-термінація потребують зовнішнього TLS-проксі при виході в публічну мережу.
+   - У `.github/workflows/ci-cd.yml` (рядок 56) умова `deploy` без дужок навколо `github.ref == 'refs/heads/main'` потребує виправлення, щоб PR у `develop` не запускали деплой `main`.
    - Загальний бюджет лімітів усіх 7 контейнерів (`compose.yaml` + `compose.monitoring.yaml`): **$5.0\text{ vCPU}$** та **$3712\text{ MB}$ (~$3.6\text{ GB}$) RAM**.
+   - **Резервне копіювання та відновлення PostgreSQL (`ediens_pgdata`):**
+     ```bash
+     # Резервна копія:
+     docker compose exec -T postgres pg_dump -U postgres -d ediens -F c | gzip -9 > ediens_backup_$(date -u +%Y%m%d_%H%M%SZ).sql.gz
+     # Відновлення:
+     gunzip -c ediens_backup.sql.gz | docker compose exec -T postgres pg_restore -U postgres -d ediens --clean --if-exists
+     ```
