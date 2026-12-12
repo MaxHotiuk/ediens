@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """
 scripts/generate_infra_diagram.py
-Generates the comprehensive infrastructure architecture diagram for ēdiens
-(aligned with compose.yaml, compose.monitoring.yaml, ci-cd.yml, and external AI/Data APIs)
-using the Python 'diagrams' library.
+Generates the infrastructure architecture diagram for ēdiens
+strictly aligned with compose.yaml, compose.monitoring.yaml, nginx.conf, and ci-cd.yml.
 """
 
 def generate_diagram():
@@ -11,13 +10,12 @@ def generate_diagram():
 
     try:
         from diagrams import Diagram, Cluster, Edge
-        from diagrams.onprem.client import Users, Client
+        from diagrams.onprem.client import Users
         from diagrams.onprem.network import Nginx, Internet
         from diagrams.programming.language import Csharp
         from diagrams.onprem.database import PostgreSQL
         from diagrams.onprem.inmemory import Redis
         from diagrams.onprem.monitoring import Prometheus, Grafana
-        from diagrams.saas.cdn import Cloudflare
         from diagrams.onprem.vcs import Github
         from diagrams.gcp.ml import AIPlatform
     except ImportError as e:
@@ -28,7 +26,7 @@ def generate_diagram():
         return
 
     graph_attr = {
-        "fontsize": "26",
+        "fontsize": "24",
         "bgcolor": "#09090b",
         "fontcolor": "#f4f4f5",
         "pad": "0.6",
@@ -50,7 +48,7 @@ def generate_diagram():
     }
 
     with Diagram(
-        "ēdiens — Production & Cloud-Ready Infrastructure Architecture",
+        "ēdiens — Infrastructure Architecture (Docker Compose + Monitoring + CI/CD)",
         filename=output_filename,
         show=False,
         direction="TB",
@@ -59,55 +57,43 @@ def generate_diagram():
         edge_attr=edge_attr,
         outformat="png"
     ):
-        users = Users("End Users\n(React 19 SPA / Mobile PWA)\nPublic Internet")
-        devops = Client("DevOps / SRE Engineers\n(Tailscale Admin ACL)")
-        github_ci = Github("GitHub Actions CI/CD\n(verify.sh -> tag:ci Deploy)")
+        users = Users("End Users\n(React 19 SPA / Mobile PWA)")
+        github_ci = Github("GitHub Actions CI/CD\n(verify.sh -> deploy)")
+        tailscale = Internet("Tailscale WireGuard VPN\n(OAuth tag:ci -> SSH)")
 
-        with Cluster("Edge & Zero-Trust Perimeter", graph_attr={"bgcolor": "#18181b", "fontcolor": "#38bdf8"}):
-            cf_edge = Cloudflare("Cloudflare Edge & Tunnel\n(DNS / WAF / TLS 1.3\nZero Open Inbound Ports)")
-            tailscale = Internet("Tailscale WireGuard Mesh\n(tag:ci & tag:admin ACLs)")
+        with Cluster("Homeserver (/opt/ediens) — ediens-network (Docker bridge)", graph_attr={"bgcolor": "#121214", "fontcolor": "#e4e4e7"}):
+            with Cluster("Ingress & Static Web (compose.yaml)", graph_attr={"bgcolor": "#1f1f23", "fontcolor": "#38bdf8"}):
+                nginx_proxy = Nginx("ediens-web (Nginx Alpine)\nPort 8088->80 | 0.5 CPU / 256M\nReact 19 SPA + /api/* Proxy")
 
-        with Cluster("Docker Host / VPC Compute (ediens-network)", graph_attr={"bgcolor": "#121214", "fontcolor": "#e4e4e7"}):
-            with Cluster("Ingress & Static Web Tier", graph_attr={"bgcolor": "#1f1f23", "fontcolor": "#a1a1aa"}):
-                nginx_proxy = Nginx("ediens-web (Nginx Alpine)\nReact 19 SPA + /api/* Proxy\nclient_max_body_size 10m\n0.5 vCPU / 256MB")
+            with Cluster("Application Compute (compose.yaml)", graph_attr={"bgcolor": "#1f1f23", "fontcolor": "#4ade80"}):
+                api_core = Csharp("ediens-api (.NET 8)\nPort 8089->8080 | 1.5 CPU / 1024M\n10 Vertical Slices, /health, /metrics")
 
-            with Cluster("Application Compute Tier", graph_attr={"bgcolor": "#1f1f23", "fontcolor": "#4ade80"}):
-                api_core = Csharp("ediens-api (.NET 8 Kestrel)\n10 Vertical Slices, Argon2id/JWT\nRateLimiter & Idempotency\n1.5 vCPU / 1024MB")
-
-            with Cluster("Stateful Data & Cache Tier", graph_attr={"bgcolor": "#1f1f23", "fontcolor": "#f87171"}):
-                postgres_db = PostgreSQL("ediens-postgres (PG 17 Alpine)\n18 Tables, xmin OCC, ACID\nVolume: ediens_pgdata\n1.0 vCPU / 1024MB")
-                redis_cache = Redis("ediens-redis (Redis 7 AOF)\nRevocation, Idempotency L2\nBarcode & AI Vision Cache\n0.5 vCPU / 512MB")
+            with Cluster("Stateful Data & Cache (compose.yaml)", graph_attr={"bgcolor": "#1f1f23", "fontcolor": "#f87171"}):
+                postgres_db = PostgreSQL("ediens-postgres (PG 17 Alpine)\nPort 5432 | 1.0 CPU / 1024M\nVolume: ediens_pgdata")
+                redis_cache = Redis("ediens-redis (Redis 7 AOF)\nPort 6379 | 0.5 CPU / 512M\nVolume: ediens_redisdata")
 
             with Cluster("Observability Stack (compose.monitoring.yaml)", graph_attr={"bgcolor": "#1f1f23", "fontcolor": "#c084fc"}):
-                prometheus = Prometheus("Prometheus v2.54.1\nScrape 5s/10s, 10+ Alert Rules\nVolume: ediens_promdata")
-                alertmanager = Prometheus("Alertmanager v0.27.0\nRouting, Dedup, Inhibit Rules\n0.25 vCPU / 128MB")
-                grafana = Grafana("Grafana 11.2.0\nediens_overview.json\n0.5 vCPU / 256MB")
+                prometheus = Prometheus("ediens-prometheus (v2.54.1)\nPort 9090 | 0.75 CPU / 512M\nVolume: ediens_promdata")
+                alertmanager = Prometheus("ediens-alertmanager (v0.27.0)\nPort 9093 | 0.25 CPU / 128M\nVolume: ediens_alertmanagerdata")
+                grafana = Grafana("ediens-grafana (11.2.0)\nPort 3000 | 0.5 CPU / 256M\nVolume: ediens_grafdata")
 
-        with Cluster("External Third-Party APIs (Outbound HTTPS)", graph_attr={"bgcolor": "#18181b", "fontcolor": "#fbbf24"}):
-            gemini_api = AIPlatform("Google Gemini Vision API\ngemini-3.8-flash + Fallbacks\nMeal Photo & Receipt OCR")
-            off_api = Internet("Open Food Facts API\nworld.openfoodfacts.org\nEAN-13 Nutrition Catalog")
+        with Cluster("External HTTPS APIs", graph_attr={"bgcolor": "#18181b", "fontcolor": "#fbbf24"}):
+            gemini_api = AIPlatform("Google Gemini Vision API\ngemini-3.8-flash + Fallbacks")
+            off_api = Internet("Open Food Facts API\nworld.openfoodfacts.org")
 
-        # Ingress
-        users >> Edge(label="HTTPS / TLS 1.3", color="#38bdf8") >> cf_edge
-        cf_edge >> Edge(label="Encrypted Tunnel :80", color="#38bdf8") >> nginx_proxy
-        nginx_proxy >> Edge(label="Proxy /api/v1/* :8080\n(strip X-User-Id)", color="#38bdf8") >> api_core
+        users >> Edge(label="HTTP :8088 -> :80", color="#38bdf8") >> nginx_proxy
+        nginx_proxy >> Edge(label="Proxy /api/* :8080", color="#38bdf8") >> api_core
 
-        # Admin & CI/CD
-        devops >> Edge(label="WireGuard VPN", color="#fbbf24") >> tailscale
         github_ci >> Edge(label="OAuth tag:ci", color="#fbbf24") >> tailscale
-        tailscale >> Edge(label="SSH + .env (600)\ndocker compose up", color="#fbbf24") >> api_core
+        tailscale >> Edge(label="SSH + .env (600)\ndocker compose up -d --build", color="#fbbf24") >> api_core
 
-        # Data & Cache
-        api_core >> Edge(label="Npgsql Pool (TCP/5432)", color="#4ade80") >> postgres_db
+        api_core >> Edge(label="Npgsql (TCP/5432)", color="#4ade80") >> postgres_db
         api_core >> Edge(label="IDistributedCache (TCP/6379)", color="#f87171") >> redis_cache
+        api_core >> Edge(label="HTTPS", color="#fbbf24") >> gemini_api
+        api_core >> Edge(label="HTTPS (4s timeout)", color="#fbbf24") >> off_api
 
-        # External APIs
-        api_core >> Edge(label="Google.GenAI HTTPS\n(Structured JSON)", color="#fbbf24") >> gemini_api
-        api_core >> Edge(label="HTTPS Timeout 4s", color="#fbbf24") >> off_api
-
-        # Observability
         prometheus >> Edge(label="Scrape /metrics (5s)", color="#c084fc") >> api_core
-        prometheus >> Edge(label="Fire Alerts", color="#c084fc") >> alertmanager
+        prometheus >> Edge(label="alert_rules.yml", color="#c084fc") >> alertmanager
         grafana >> Edge(label="PromQL", color="#c084fc") >> prometheus
 
     print(f"[OK] Infrastructure diagram generated successfully: {output_filename}.png")

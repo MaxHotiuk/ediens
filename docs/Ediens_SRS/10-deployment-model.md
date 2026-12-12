@@ -1,188 +1,115 @@
 # 10. Модель розгортання та інфраструктури (Deployment & Infrastructure Model)
 
-> **Статус:** Актуальна специфікація, синхронізована з `compose.yaml`, `compose.monitoring.yaml`, `infra/nginx/nginx.conf`, `.github/workflows/ci-cd.yml`  
-> **Версія:** 3.0.0  
-> **Модуль SRS:** Розділ 10 (Поточна контейнеризована топологія + Стандартна хмарна AWS-архітектура + Каталог типів ресурсів та сайзинг)  
-> **Зв'язок із вимогами:** NFR-01, NFR-03, NFR-04, NFR-05, NFR-06  
-> **Стандарти:** AWS Well-Architected Framework, CIS Docker Benchmark v1.6, 12-Factor App, Docker Compose v2  
+> **Статус:** Фактична специфікація за кодом (`compose.yaml`, `compose.monitoring.yaml`, `Dockerfile`, `infra/nginx/nginx.conf`, `.github/workflows/ci-cd.yml`)  
+> **Версія:** 4.0.0  
+> **Модуль SRS:** Розділ 10 (Стандартна інфраструктурна діаграма проекту, пояснення всіх типів ресурсів, мережі, томи, сайзинг та CI/CD)  
 > **Пов'язані розділи:** [07. Data Model](./07-data-model.md) · [08. Resiliency (CID & RMA)](./08-resiliency-model.md) · [09. Security & Threat Model](./09-security-model.md) · [11. Functional Analytics](./11-analytics-model.md) · [12. Monitoring & Alerting](./12-monitoring-alerting-model.md)
 
 ---
 
-## 1. Огляд інфраструктурної стратегії
+## 1. Архітектура розгортання
 
-Інфраструктура платформи **ēdiens** спроектована у двох еквівалентних, переносимих профілях:
-1. **Поточний Production / Self-Hosted профіль (`compose.yaml` + `compose.monitoring.yaml`):** Повністю контейнеризований стек на Ubuntu Linux сервері (Docker Compose v2), доступний через Cloudflare Edge/Tunnel без відкритих публічних портів, із автоматизованим CI/CD-деплоєм через GitHub Actions та Tailscale WireGuard VPN (`tag:ci`).
-2. **Цільова стандартна хмарна архітектура (AWS Multi-AZ Reference Architecture):** Горизонтально масштабоване розгортання в AWS VPC у двох зонах доступності (Availability Zones `eu-central-1a` / `eu-central-1b`) із managed-сервісами (CloudFront, WAF, ALB, ECS Fargate, RDS PostgreSQL 17 Multi-AZ, ElastiCache Redis 7, Secrets Manager, S3, Managed Prometheus/Grafana) для навантаження $> 10\,000$ активних домогосподарств.
+Проект **ēdiens** розгортається на self-hosted сервері (Linux хост у `/opt/ediens`) у вигляді двох пов'язаних стеків **Docker Compose** у спільній bridge-мережі `ediens-network`:
+1. **Основний стек (`compose.yaml`):** `ediens-web` (Nginx Alpine + React 19 SPA), `ediens-api` (.NET 8 Web API), `ediens-postgres` (PostgreSQL 17 Alpine), `ediens-redis` (Redis 7 Alpine з AOF).
+2. **Стек спостережуваності (`compose.monitoring.yaml`):** `ediens-prometheus` (v2.54.1), `ediens-alertmanager` (v0.27.0), `ediens-grafana` (11.2.0).
+3. **CI/CD та безпечний адмін-доступ (`.github/workflows/ci-cd.yml`):** GitHub Actions (`verify` $\to$ `deploy`) підключається до сервера через **Tailscale WireGuard VPN** (`tag:ci`), оновлює секрети в `/opt/ediens/.env` (`chmod 600`) і перезбирає контейнери.
 
 ---
 
-## 2. Поточна контейнеризована інфраструктурна діаграма (`compose.yaml` + `compose.monitoring.yaml`)
-
-Нижче відображено фактичну продакшн-топологію, реалізовану у репозиторії (`compose.yaml`, `compose.monitoring.yaml`, `.github/workflows/ci-cd.yml`). Демони `cloudflared` і `tailscaled` працюють як системні служби хоста (systemd) поза `compose.yaml`.
+## 2. Стандартна інфраструктурна діаграма проекту
 
 ```mermaid
 flowchart TB
-    subgraph External ["Зовнішній периметр"]
-        Browser["Користувачі (React 19 PWA)"]
-        GH["GitHub Actions CI/CD<br/>(verify.sh -> Tailscale tag:ci)"]
-        GeminiExt["Google Gemini Vision API<br/>(gemini-3.8-flash)"]
-        OFFExt["Open Food Facts API"]
+    subgraph External ["Зовнішні клієнти, CI/CD та SaaS API"]
+        Users["<b>End Users</b><br/>Web Browser / Mobile PWA<br/>(React 19 SPA)"]
+        GH["<b>GitHub Actions CI/CD</b><br/>Job: verify (./scripts/verify.sh)<br/>Job: deploy (main / develop)"]
+        Gemini["<b>Google Gemini Vision API</b><br/>gemini-3.8-flash + Fallbacks<br/>(Meal Photo & Receipt OCR)"]
+        OFF["<b>Open Food Facts API</b><br/>world.openfoodfacts.org<br/>(EAN-8/13 Nutrition Lookup)"]
     end
 
-    subgraph Edge ["Zero-Trust Edge (Host Systemd Daemons)"]
-        CF["Cloudflare Edge + cloudflared<br/>(TLS 1.3, WAF, Host Daemon)"]
-        TS["Tailscale WireGuard VPN<br/>(Host Daemon: Admin & CI SSH)"]
+    subgraph VPN ["Адміністративний та Deploy-периметр"]
+        TS["<b>Tailscale WireGuard VPN</b><br/>OAuth tag:ci -> SSH до хоста"]
     end
 
-    subgraph DockerHost ["Production Host (Docker Engine / Network: ediens-network)"]
-        Nginx["<b>ediens-web</b> (Nginx Alpine)<br/>Port 8088->80 | 0.5 CPU / 256M<br/>React 19 SPA + /api/* Proxy (10m)"]
-        Api["<b>ediens-api</b> (.NET 8 Kestrel)<br/>Port 8089->8080 | 1.5 CPU / 1024M<br/>10 Vertical Slices, /health, /metrics"]
-        PG[("<b>ediens-postgres</b> (PostgreSQL 17 Alpine)<br/>Port 5432 | 1.0 CPU / 1024M<br/>Volume: ediens_pgdata")]
-        Redis[("<b>ediens-redis</b> (Redis 7 Alpine, AOF)<br/>Port 6379 | 0.5 CPU / 512M<br/>Volume: ediens_redisdata")]
+    subgraph Host ["Homeserver (/opt/ediens) — Docker Network: ediens-network (bridge)"]
+        subgraph WebTier ["1. Ingress & Static Web Tier"]
+            Web["<b>ediens-web</b> (Nginx Alpine)<br/>Host Port: 8088 -> :80<br/>Limits: 0.5 vCPU / 256 MB<br/>React 19 SPA + /api/* Proxy (10m)<br/>Healthcheck: wget localhost:80"]
+        end
 
-        subgraph Monitoring ["compose.monitoring.yaml"]
-            Prom["<b>ediens-prometheus</b> (v2.54.1)<br/>Port 9090 | 0.75 CPU / 512M<br/>Volume: ediens_promdata"]
-            AM["<b>ediens-alertmanager</b> (v0.27.0)<br/>Port 9093 | 0.25 CPU / 128M<br/>Volume: ediens_alertmanagerdata"]
-            Graf["<b>ediens-grafana</b> (11.2.0)<br/>Port 3000 | 0.5 CPU / 256M<br/>Volume: ediens_grafdata"]
+        subgraph AppTier ["2. Application Compute Tier"]
+            Api["<b>ediens-api</b> (.NET 8 Minimal API)<br/>Host Port: 8089 -> :8080<br/>Limits: 1.5 vCPU / 1024 MB<br/>10 Vertical Slices, /health, /metrics<br/>Healthcheck: curl localhost:8080/health"]
+        end
+
+        subgraph DataTier ["3. Stateful Data & Cache Tier"]
+            PG[("<b>ediens-postgres</b> (postgres:17-alpine)<br/>Host Port: 5432 -> :5432<br/>Limits: 1.0 vCPU / 1024 MB<br/>18 Tables, xmin OCC, ACID<br/>Healthcheck: pg_isready")]
+            Redis[("<b>ediens-redis</b> (redis:7-alpine)<br/>Host Port: 6379 -> :6379<br/>Limits: 0.5 vCPU / 512 MB<br/>--appendonly yes (AOF)<br/>Healthcheck: redis-cli ping")]
+        end
+
+        subgraph Volumes ["4. Persistent Docker Volumes"]
+            VolPG[("ediens_pgdata<br/>/var/lib/postgresql/data")]
+            VolRedis[("ediens_redisdata<br/>/data")]
+            VolProm[("ediens_promdata<br/>/prometheus")]
+            VolAM[("ediens_alertmanagerdata<br/>/alertmanager")]
+            VolGraf[("ediens_grafdata<br/>/var/lib/grafana")]
+        end
+
+        subgraph MonTier ["5. Observability Tier (compose.monitoring.yaml)"]
+            Prom["<b>ediens-prometheus</b> (v2.54.1)<br/>Port: 9090 -> :9090<br/>Limits: 0.75 vCPU / 512 MB<br/>Scrape: 5s (API) / 10s (Global)"]
+            AM["<b>ediens-alertmanager</b> (v0.27.0)<br/>Port: 9093 -> :9093<br/>Limits: 0.25 vCPU / 128 MB<br/>Routing & Inhibit Rules"]
+            Graf["<b>ediens-grafana</b> (11.2.0)<br/>Port: 3000 -> :3000<br/>Limits: 0.5 vCPU / 256 MB<br/>Dashboard: ediens_overview.json"]
         end
     end
 
-    Browser -->|HTTPS| CF --> Nginx
-    GH -->|Tailscale OAuth| TS -->|SSH + .env chmod 600| DockerHost
-    Nginx -->|HTTP :8080| Api
-    Api -->|Npgsql TCP/5432| PG
-    Api -->|StackExchange.Redis TCP/6379| Redis
-    Api -->|HTTPS| GeminiExt
-    Api -->|HTTPS| OFFExt
-    Prom -->|Scrape /metrics 5s| Api
-    Prom -->|Alerts| AM
-    Graf -->|PromQL| Prom
+    %% Потоки трафіку
+    Users -->|"HTTP :8088 -> :80"| Web
+    Web -->|"HTTP Proxy /api/*, /health, /swagger"| Api
+    Api -->|"EF Core 8 / Npgsql (TCP/5432)"| PG
+    Api -->|"StackExchange.Redis (TCP/6379)"| Redis
+    Api -->|"Outbound HTTPS (Google.GenAI)"| Gemini
+    Api -->|"Outbound HTTPS (Timeout 4s)"| OFF
+
+    %% CI/CD
+    GH -->|"Tailscale OAuth (tag:ci)"| TS
+    TS -->|"SSH: .env (600) + docker compose up -d --build"| Host
+
+    %% Томи
+    PG --- VolPG
+    Redis --- VolRedis
+    Prom --- VolProm
+    AM --- VolAM
+    Graf --- VolGraf
+
+    %% Моніторинг
+    Prom -->|"GET /metrics (5s)"| Api
+    Prom -->|"alert_rules.yml"| AM
+    Graf -->|"PromQL"| Prom
 ```
 
-> **Графічна діаграма високої роздільної здатності (поточний стек):** Генерується скриптом [`scripts/generate_infra_diagram.py`](../../scripts/generate_infra_diagram.py) у файл `docs/Ediens_SRS/infrastructure_diagram.png` (потребує `graphviz` + `diagrams`).
+> **Графічний PNG-артефакт:** Генерується скриптом [`scripts/generate_infra_diagram.py`](../../scripts/generate_infra_diagram.py) у `docs/Ediens_SRS/infrastructure_diagram.png` (потребує `graphviz` та Python-пакета `diagrams`).
 
 ---
 
-## 3. Стандартна хмарна інфраструктурна діаграма (AWS Multi-AZ Reference)
+## 3. Пояснення типів інфраструктурних ресурсів (Resource Types)
 
-Нижче наведено стандартну багатошарову хмарну інфраструктурну діаграму проекту **ēdiens** (за референсною моделлю AWS Cloud Architecture з поділом на Edge/CDN, Public Subnets, Private Application Subnets, Private Data Subnets, Security/Secrets та Observability):
-
-```mermaid
-flowchart TB
-    subgraph Internet ["Public Internet"]
-        Users["End Users<br/>(Web Browser / Mobile PWA)"]
-        DevOps["DevOps / GitHub Actions CI/CD"]
-    end
-
-    subgraph EdgeAWS ["AWS Edge & DNS Layer"]
-        R53["Amazon Route 53<br/>(DNS + Health Checks)"]
-        WAF["AWS WAF & Shield<br/>(L7 DDoS, OWASP CRS)"]
-        CF["Amazon CloudFront CDN<br/>(TLS 1.3, HTTP/3, Edge Cache)"]
-        S3Web[("Amazon S3<br/>(React 19 SPA Static Bundle)")]
-    end
-
-    subgraph VPC ["AWS VPC (10.0.0.0/16 — Region: eu-central-1)"]
-        subgraph AZ1 ["Availability Zone A (eu-central-1a)"]
-            subgraph PubA ["Public Subnet A (10.0.1.0/24)"]
-                ALBA["Application Load Balancer<br/>(HTTPS :443 -> HTTP :8080)"]
-                NATA["NAT Gateway A<br/>(Outbound to Gemini / OFF)"]
-            end
-            subgraph AppA ["Private App Subnet A (10.0.10.0/24)"]
-                ECSA["Amazon ECS Fargate<br/>ediens-api (.NET 8)<br/>Auto Scaling Task 1..N"]
-            end
-            subgraph DataA ["Private Data Subnet A (10.0.20.0/24)"]
-                RDSPrimary[("Amazon RDS PostgreSQL 17<br/>Primary Instance<br/>(18 Tables, xmin OCC)")]
-                RedisPrimary[("Amazon ElastiCache Redis 7<br/>Primary Node (AOF)<br/>(Revocation, Idempotency, AI Cache)")]
-            end
-        end
-
-        subgraph AZ2 ["Availability Zone B (eu-central-1b)"]
-            subgraph PubB ["Public Subnet B (10.0.2.0/24)"]
-                ALBB["ALB Cross-AZ Target"]
-                NATB["NAT Gateway B<br/>(HA Outbound)"]
-            end
-            subgraph AppB ["Private App Subnet B (10.0.11.0/24)"]
-                ECSB["Amazon ECS Fargate<br/>ediens-api (.NET 8) + Worker<br/>Auto Scaling Task 1..N"]
-            end
-            subgraph DataB ["Private Data Subnet B (10.0.21.0/24)"]
-                RDSStandby[("Amazon RDS PostgreSQL 17<br/>Synchronous Multi-AZ Standby")]
-                RedisReplica[("Amazon ElastiCache Redis 7<br/>Read / Failover Replica")]
-            end
-        end
-
-        subgraph SharedAWS ["Security, Storage & Observability Services"]
-            ECR["Amazon ECR<br/>(Docker Images)"]
-            Secrets["AWS Secrets Manager<br/>(JWT_SECRET, GEMINI_API_KEY, DB)"]
-            S3Backup[("Amazon S3 Glacier<br/>(Automated DB Backups, 30d)")]
-            Obs["Amazon Managed Prometheus,<br/>Alertmanager & Grafana + CloudWatch"]
-        end
-    end
-
-    subgraph ExternalSaaS ["External Third-Party APIs (HTTPS)"]
-        Gemini["Google Gemini Vision API<br/>(gemini-3.8-flash + Fallbacks)"]
-        OFF["Open Food Facts API<br/>(EAN-13 Nutrition Catalog)"]
-    end
-
-    %% Flows
-    Users --> R53 --> WAF --> CF
-    CF -->|Static SPA| S3Web
-    CF -->|/api/v1/*| ALBA
-    CF -->|/api/v1/*| ALBB
-    ALBA --> ECSA
-    ALBA --> ECSB
-    ALBB --> ECSA
-    ALBB --> ECSB
-
-    ECSA --> RDSPrimary
-    ECSB --> RDSPrimary
-    RDSPrimary -.->|Sync Replication| RDSStandby
-    RDSPrimary -.->|Daily Snapshot + WAL| S3Backup
-
-    ECSA --> RedisPrimary
-    ECSB --> RedisPrimary
-    RedisPrimary -.->|Replication| RedisReplica
-
-    ECSA --> NATA --> Gemini
-    ECSA --> NATA --> OFF
-    ECSB --> NATB --> Gemini
-    ECSB --> NATB --> OFF
-
-    Secrets -.->|Env Injection| ECSA
-    Secrets -.->|Env Injection| ECSB
-    DevOps -->|OIDC Push Image| ECR
-    ECR -.->|Pull| ECSA
-    ECR -.->|Pull| ECSB
-    ECSA -.->|/metrics + Logs| Obs
-    ECSB -.->|/metrics + Logs| Obs
-```
+| Тип ресурсу | Конкретний ресурс у проекті | Образ / Версія | Порти (Host : Container) | Ліміти ресурсів (CPU / RAM) | Роль та технічні деталі |
+| :--- | :--- | :--- | :---: | :---: | :--- |
+| **Web Server & Reverse Proxy** | `ediens-web` (`infra/nginx/nginx.conf`, `Dockerfile` target `web`) | `nginx:alpine` (Node 22 build $\to$ Nginx) | `8088:80` | `0.5` / `256M` | Роздає статику React 19 SPA (Gzip level 6, 1y cache для хеш-асетів, `no-cache` для `/sw.js` і `/manifest.webmanifest`), проксує `/api/*` (`client_max_body_size 10m`, затирання `X-User-Id`), обмежує `/metrics` мережами RFC 1918. |
+| **Application Compute (Stateless API)** | `ediens-api` (`src/Ediens.Api`, `Dockerfile` target `api`) | `.NET 8` (`mcr.microsoft.com/dotnet/aspnet:8.0`) | `8089:8080` | `1.5` / `1024M` | Обслуговує 10 вертикальних слайсів REST API, JWT/Argon2id автентифікацію, `SlidingWindowRateLimiter`, `IdempotencyMiddleware`, міграції EF Core та сидінг при старті, `/health` і `/metrics`. |
+| **Relational Database (OLTP)** | `ediens-postgres` | `postgres:17-alpine` | `5432:5432` | `1.0` / `1024M` | Основне сховище для всіх 18 таблиць, ACID-транзакцій, `xmin` OCC, `CHECK` обмежень і часткових FEFO-індексів. Healthcheck: `pg_isready` (5s). |
+| **In-Memory Cache & State Store** | `ediens-redis` | `redis:7-alpine` (`--appendonly yes`) | `6379:6379` | `0.5` / `512M` | `IDistributedCache` з префіксом `Ediens:`: кеш відкликання JWT (`15m`), L2 ідемпотентності (`24h`), штрих-кодів (`24h`) та AI Vision відповідей (`10m`). Healthcheck: `redis-cli ping` (5s). |
+| **Persistent Block Storage (Volumes)** | `ediens_pgdata`, `ediens_redisdata`, `ediens_promdata`, `ediens_alertmanagerdata`, `ediens_grafdata` | Docker Named Volumes | — | Диск хоста | Забезпечують збереження стану БД, AOF-журналу Redis, часових рядів Prometheus, стану Alertmanager і дашбордів Grafana між перезапусками контейнерів. |
+| **Virtual Private Network (Bridge)** | `ediens-network` | Docker `bridge` driver | — | — | Ізольована мережа контейнерів для звернення за іменами сервісів (`postgres`, `redis`, `ediens-api`, `alertmanager`). |
+| **Monitoring & TSDB** | `ediens-prometheus` (`infra/monitoring/prometheus/`) | `prom/prometheus:v2.54.1` | `9090:9090` | `0.75` / `512M` | Опитує `ediens-api:8080/metrics` кожні `5s`, оцінює `alert_rules.yml` кожні `10s`. |
+| **Alert Routing** | `ediens-alertmanager` (`infra/monitoring/alertmanager/`) | `prom/alertmanager:v0.27.0` | `9093:9093` | `0.25` / `128M` | Групує алерти (`group_wait: 10s`, `group_interval: 30s`), пригнічує `warning` при активному `critical` (`inhibit_rules`). |
+| **Observability Visualization** | `ediens-grafana` (`infra/monitoring/grafana/`) | `grafana/grafana:11.2.0` | `3000:3000` | `0.5` / `256M` | Авто-провізіонований дашборд `ediens_overview.json` для візуалізації метрик Prometheus. |
+| **CI/CD & VPN Tunnel** | GitHub Actions + Tailscale (`tag:ci`) | `ubuntu-latest` + `tailscale/github-action@v3` | — | — | Виконує `./scripts/verify.sh` перед деплоєм, безпечно доставляє `GEMINI_API_KEY` у `/opt/ediens/.env` (`chmod 600`) і запускає `docker compose up -d --build`. |
+| **External SaaS APIs** | Google Gemini Vision API & Open Food Facts API | Outbound HTTPS | `:443` | — | Зовнішній мультимодальний аналіз фото страв/чеків (`gemini-3.8-flash`) та пошук штрих-кодів EAN-8/13 (`world.openfoodfacts.org`). |
 
 ---
 
-## 4. Детальне пояснення типів інфраструктурних ресурсів (Resource Types & Mapping)
+## 4. Порядок запуску, перевірка здоров'я та обмеження поточної конфігурації
 
-| Тип ресурсу | Поточний Docker-стек (`compose*.yaml`) | Цільовий AWS Cloud ресурс | Призначення та характеристики | Ліміти / Сайзинг (Current) |
-| :--- | :--- | :--- | :--- | :--- |
-| **DNS & Edge Security** | Cloudflare DNS + WAF + Tunnel | Amazon Route 53 + AWS WAF & Shield | Захист від L7 DDoS, фільтрація OWASP CRS, термінація TLS 1.3, приховування IP хоста. | Managed Edge (SLA 99.99%) |
-| **CDN & Static Web Tier** | `ediens-web` (Nginx Alpine, multi-stage `Dockerfile` target `web`) | Amazon CloudFront + Amazon S3 | Роздача скомпільованого React 19 + Vite бандлу, Gzip level 6, immutable cache 1y для хеш-асетів, `no-cache` для `/sw.js` та `/manifest.webmanifest`. | `0.5 vCPU`, `256 MB RAM`, port `8088:80` |
-| **Reverse Proxy / Load Balancer** | `ediens-web` (`infra/nginx/nginx.conf`) | Application Load Balancer (ALB, Multi-AZ) | Проксування `/api/*` до `ediens-api:8080`, `client_max_body_size 10m` для фото, затирання `X-User-Id`, обмеження `/metrics` до RFC 1918, таймаути 15s/60s. | У складі `ediens-web` (ALB: auto-scaling) |
-| **Application Compute** | `ediens-api` (ASP.NET Core 8 Minimal API, `Dockerfile` target `api`) | Amazon ECS Fargate (Auto Scaling 2..10 tasks across 2 AZ) | Stateless-ядро бізнес-логіки (10 вертикальних слайсів), JWT/Argon2id, Rate Limiter, Idempotency Middleware, авто-міграції EF Core при старті. | `1.5 vCPU`, `1024 MB RAM`, port `8089:8080`, healthcheck `/health` |
-| **Relational Database (OLTP)** | `ediens-postgres` (`postgres:17-alpine`) | Amazon RDS for PostgreSQL 17 (Multi-AZ, gp3 NVMe) | Джерело істини для всіх 18 таблиць, ACID-транзакції, `xmin` OCC, часткові індекси FEFO, `CHECK` інваріанти. | `1.0 vCPU`, `1024 MB RAM`, volume `ediens_pgdata`, `pg_isready` 5s |
-| **In-Memory Cache & State** | `ediens-redis` (`redis:7-alpine`, `--appendonly yes`) | Amazon ElastiCache for Redis 7 (Replication Group, Multi-AZ) | `IDistributedCache` (`Ediens:`): JWT revocation blacklists, Idempotency L2, кеш штрих-кодів (24h) та AI Vision відповідей (10m). | `0.5 vCPU`, `512 MB RAM`, volume `ediens_redisdata`, `redis-cli ping` 5s |
-| **Persistent Block & Backup Storage** | Named Docker Volumes (`ediens_pgdata`, `ediens_redisdata`, `ediens_promdata`, `ediens_alertmanagerdata`, `ediens_grafdata`) | Amazon EBS (gp3) + Amazon S3 (Standard / Glacier 30d) | Персистентне зберігання БД, AOF журналу, TSDB метрик та щоденних стиснутих бекапів `pg_dump`. | NVMe SSD (ротація бекапів 30 діб) |
-| **Secrets & Network Access** | GitHub Secrets + `/opt/ediens/.env` (`chmod 600`) + Tailscale WireGuard Mesh VPN | AWS Secrets Manager + IAM Roles + VPC Private Subnets | Ізольована доставка `JWT_SECRET`, `GEMINI_API_KEY`, `POSTGRES_PASSWORD`; адміністративний та CI доступ без відкритого SSH в інтернет. | Zero inbound SSH; ACL `tag:ci`, `tag:admin` |
-| **Observability Stack** | `ediens-prometheus` (v2.54.1), `ediens-alertmanager` (v0.27.0), `ediens-grafana` (11.2.0) | Amazon Managed Prometheus (AMP) + Amazon Managed Grafana (AMG) + CloudWatch | Збір `/metrics` (5s/10s), оцінка 10+ правил `alert_rules.yml`, маршрутизація та інгібування алертів, дашборд `ediens_overview.json`. | Prom: `0.75 CPU / 512M`; AM: `0.25 CPU / 128M`; Graf: `0.5 CPU / 256M` |
-| **External AI & Data SaaS** | Google Gemini Vision API (`gemini-3.8-flash`) + Open Food Facts API | Outbound HTTPS через NAT Gateway (Multi-AZ) | Мультимодальний OCR чеків, оцінка КБЖВ по фото страви, зовнішній каталог EAN-13. | Pay-per-use / Rate-limited (`ai-vision` 15/m, `barcode` 30/m) |
-
----
-
-## 5. CI/CD та Disaster Recovery (RTO / RPO)
-
-### 5.1 Конвеєр доставки (`.github/workflows/ci-cd.yml`)
-1. **Quality Gate (`verify` job):** Запуск `./scripts/verify.sh` на `ubuntu-latest` (.NET 9/10 з `DOTNET_ROLL_FORWARD=Major`, Node 22): анти-мок та анти-`localStorage` статичні перевірки, `dotnet build`, `dotnet test`, `npm run build` (`tsc -b && vite build`), валідація `compose*.yaml` та моніторинг JSON/YAML.
-2. **Secure Delivery (`deploy` job, `needs: verify`):** Підключення до Tailscale VPN (`tag:ci`), атомарна синхронізація `GEMINI_API_KEY` у `/opt/ediens/.env` (`chmod 600`), оновлення коду з `origin/main`, перезбірка `docker compose -f compose.yaml up -d --build --remove-orphans`, очищення старих образів `docker image prune -f`.
-
-### 5.2 Цільові показники аварійного відновлення
-- **RTO (Recovery Time Objective):** $\le 15$ хв для повного відновлення на новому хості з `pg_dump` (у AWS Multi-AZ — автоматичний failover RDS/ElastiCache за $\le 60\text{ с}$).
-- **RPO (Recovery Point Objective):** $\le 24$ год при щоденному `pg_dump` або $\le 60\text{ с}$ при безперервному архівуванні WAL (у AWS RDS Multi-AZ — $RPO = 0$ при синхронній реплікації).
-- **Production Hardening Note (`[Open Action — T-02]`):** У поточному `compose.yaml` порти `5432` (PostgreSQL) та `6379` (Redis) експонуються для зручності локальної розробки; у продакшн-середовищі необхідно додати оверлей `compose.prod.yaml` (прив'язка `127.0.0.1` або закриття зовнішніх портів на користь `ediens-network` + Tailscale).
+1. **Залежності запуску (`depends_on`):** `ediens-postgres` та `ediens-redis` проходять healthcheck першими $\to$ стартує `ediens-api` (виконує `MigrateAsync()` та `DbInitializer.SeedAsync()`) $\to$ після `/health == 200` стартує `ediens-web`.
+2. **Відомі аспекти поточної конфігурації:**
+   - У `compose.yaml` порти `5432` та `6379` опубліковані на хост (`${POSTGRES_PORT:-5432}:5432`, `${REDIS_PORT:-6379}:6379`) для локальної розробки — перед відкриттям хоста в публічну мережу їх слід обмежити до `127.0.0.1` або прибрати з `ports:`.
+   - Загальний бюджет лімітів усіх 7 контейнерів (`compose.yaml` + `compose.monitoring.yaml`): **$5.0\text{ vCPU}$** та **$3712\text{ MB}$ (~$3.6\text{ GB}$) RAM**.
