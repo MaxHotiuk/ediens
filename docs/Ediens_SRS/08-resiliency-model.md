@@ -1,230 +1,127 @@
-# 08. Модель надійності та стійкості (Resiliency & Distributed Data Processing Model)
+# 08. Модель надійності та стійкості (Resiliency Model: CID & RMA Workbook)
 
-> **Статус:** Офіційний реліз розширеної інженерної специфікації (Baseline)  
-> **Версія:** 2.0.0  
-> **Модуль SRS:** Розділ 08 (Distributed Consensus, Batching, Streaming, CID Architecture & 6x3 RMA Workbook)  
-> **Зв'язок із завданнями:** DOC-01, TASK-01, NFR-01, NFR-03  
-> **Стандарти:** IEEE Std 1541, Microsoft .NET Resilience & Polly Guidelines, Martin Kleppmann Fencing Tokens, RFC 9457
-
----
-
-## 1. Архітектурні принципи моделі надійності
-
-Модель стійкості системи **ēdiens** регламентує забезпечення безперервного функціонування сервісів харчування в умовах розподіленого паралелізму, нестабільності мобільних мереж, деградації зовнішніх сервісів та локальних інфраструктурних аварій. 
-
-Ключова мета моделі — виконання вимог **NFR-01 (Latency)**, **NFR-03 (Resiliency & Fault Tolerance)** та досягнення доступності платформи на рівні **$99.9\%$ SLA** з нульовою втратою критичних даних про запаси та макроси.
+> **Статус:** Актуальна специфікація, синхронізована з кодовою базою (`Ediens.Api` .NET 8, `compose.yaml`, `compose.monitoring.yaml`, `ci-cd.yml`)  
+> **Версія:** 3.0.0  
+> **Модуль SRS:** Розділ 08 (Component Interaction Diagram для всіх 9 взаємодій `I-01..I-09` та повний RMA Workbook `9 × 3 = 27` режимів відмов)  
+> **Зв'язок із вимогами:** NFR-01 (Latency), NFR-03 (Resiliency & Fault Tolerance), FR-01..FR-12, Gemini Vision AI  
+> **Стандарти:** Microsoft .NET 8 Resilience Guidelines, Martin Kleppmann Fencing Tokens, RFC 9457 (ProblemDetails)  
+> **Пов'язані розділи:** [07. Data Model](./07-data-model.md) · [09. Security & Threat Model](./09-security-model.md) · [10. Deployment & Infra](./10-deployment-model.md) · [11. Functional Analytics](./11-analytics-model.md) · [12. Monitoring & Alerting](./12-monitoring-alerting-model.md)
 
 ---
 
-## 2. Парадигми обробки розподілених даних (Distributed Data Processing Paradigms)
+## 1. Архітектурні принципи надійності
 
-Розподілена природа системи **ēdiens** вимагає узгодженого використання чотирьох фундаментальних парадигм обробки даних:
+Модель стійкості **ēdiens** формалізує поведінку системи при часткових або повних збоях кожного компонента — від обриву мобільної мережі в супермаркеті до 503-деградації Google Gemini API, вичерпання пулу з'єднань PostgreSQL або збою CI/CD-деплою.
 
-```mermaid
-flowchart TB
-    subgraph Paradigms ["Розподілені парадигми ēdiens"]
-        P1["<b>1. Розподілений консенсус</b><br/>• Redis Redlock (Lua Leases NX PX)<br/>• PG Advisory Locks pg_try_advisory_xact_lock<br/>• Fencing Tokens проти Split-Brain"]
-        P2["<b>2. Пакетна оптимізація</b><br/>• Офлайн-злиття списку покупок /sync<br/>• Outbox Worker TOP 50 ExecuteUpdateAsync<br/>• Мікропакетування за часом та глибиною"]
-        P3["<b>3. Потокова реактивність</b><br/>• SSE / SignalR Hub /hubs/household<br/>• Події InventoryBatchUpdated<br/>• Live оновлення макро-кілець КБЖВ"]
-        P4["<b>4. Межі узгодженості</b><br/>• Strong: Списання за FEFO, xmin, калорії<br/>• Eventual: Скоринг рецептів, кеш штрих-кодів"]
-    end
-```
+Цільові показники:
+- **Доступність (SLA):** $99.9\%$ ($\le 43.8$ хв простою/міс) для базових операцій інвентарю, рецептів та трекінгу КБЖВ.
+- **Zero Data Loss (RPO $\to 0$ для транзакцій):** Усі мутації захищені ACID-транзакціями PostgreSQL 17, `xmin` OCC та `Idempotency-Key`.
+- **Graceful Degradation:** Недоступність зовнішніх провайдерів (Open Food Facts, Google Gemini Vision) або Redis L2 кешу **не блокує** роботу ядра системи (ручне введення, fail-open кешу, model failover cooldown).
+
+> *Детальний опис парадигм Consensus, Batching, Streaming та Consistency наведено в [07-data-model.md — Розділ 6](./07-data-model.md#6-consensus-batching-streaming-та-consistency).*
 
 ---
 
-### 2.1 Консенсус та захист від Split-Brain (Consensus & Singleton Locking)
+## 2. Повна діаграма взаємодії компонентів (Component Interaction Diagram — CID)
 
-У багатоінстансному середовищі (.NET API Replicas + Background Workers) критично важливо уникнути ситуації подвійного виконання фонових завдань (Split-Brain) при перевірці термінів придатності, очищенні ідемпотентності або списанні запасів.
-
-#### 1. Розподілений замок у Redis (Atomic Lua Leases & Fencing Tokens):
-Для короткоживучих блокувань рівня операцій користувача (`POST /recipes/{id}/cook`) застосовується атомарна команда Redis:
-```text
-SET lock:cook:household_{id} {unique_worker_token} NX PX 10000
-```
-- **Fencing Tokens (Захист Клеппмана від GC-пауз):** Кожне захоплення супроводжується атомарним `INCR lock:fencing_token`. При записі в PostgreSQL токен валідується. Якщо воркер заснув через паузу Garbage Collector довше 10 секунд і його лізинг перехопив інший вузол, старий воркер при спробі запису отримує відмову `409 StaleFencingTokenException`.
-- **Атомарне звільнення через Lua-скрипт:**
-  ```lua
-  if redis.call("get", KEYS[1]) == ARGV[1] then
-      return redis.call("del", KEYS[1])
-  else
-      return 0
-  end
-  ```
-
-#### 2. Консультативні блокування PostgreSQL (`pg_try_advisory_xact_lock`):
-Для сінглтон-задач cron (наприклад, нічний запуск ротації партицій або генерація щоденного звіту о 02:00 UTC) замість важкого Raft застосовуються сесійні консультативні замки PostgreSQL на рівні транзакції:
-```sql
--- Атомарна перевірка та взяття блокування без зависання в очікуванні
-SELECT pg_try_advisory_xact_lock(hashtext('fefo_daily_expiration_cron'));
-```
-Якщо інший інстанс воркера вже розпочав виконання, запит миттєво повертає `false`, і поточний інстанс штатно пропускає ітерацію без конфліктів.
-
----
-
-### 2.2 Архітектура пакетної обробки (Batching Architecture)
-
-Пакетна обробка знижує кількість мережевих пересилань (Round-Trips) та навантаження на I/O диска СУБД.
-
-#### 1. Клієнтська та API пакетна синхронізація (`POST /api/v1/households/{id}/shopping-list/sync`):
-У супермаркетах з незадовільним покриттям стільникового зв'язку мобільний клієнт накопичує позначки викуплених товарів локально в IndexedDB.
-- При відновленні зв'язку передається єдиний масив мутацій (bulk upsert/sync до 100 елементів).
-- Бекенд обробляє пакет в **одній атомарній транзакції PostgreSQL**, вирішуючи векторні колізії версій за алгоритмом Last-Write-Wins (LWW) або формуючи масив суперечностей `conflicts`.
-
-#### 2. Пакетне опитування Transactional Outbox (Batch Polling):
-Фоновий процес вичитування подій з таблиці `outbox_messages` вичитує повідомлення пачками по **50 записів**:
-```csharp
-// Вичитування та блокування пачки повідомлень
-var pendingMessages = await _db.OutboxMessages
-    .FromSqlRaw(@"
-        SELECT * FROM outbox_messages 
-        WHERE status = 'PENDING' 
-        ORDER BY created_at ASC 
-        LIMIT 50 
-        FOR UPDATE SKIP LOCKED")
-    .ToListAsync(ct);
-
-// Високопродуктивне пакетне оновлення статусу через EF Core ExecuteUpdateAsync
-var processedIds = pendingMessages.Select(m => m.Id).ToList();
-await _db.OutboxMessages
-    .Where(m => processedIds.Contains(m.Id))
-    .ExecuteUpdateAsync(s => s
-        .SetProperty(b => b.Status, "PROCESSED")
-        .SetProperty(b => b.ProcessedAt, DateTime.UtcNow), ct);
-```
-
----
-
-### 2.3 Реактивна потокова передача (Streaming Architecture)
-
-Для підтримки синхронного відображення вмісту холодильника між кількома членами сім'ї, які одночасно знаходяться на кухні, використовується дуплексна потокова шина **Server-Sent Events (SSE)** та **SignalR Hub** (`/hubs/household`):
-1. **Події оновлення запасів (`InventoryBatchUpdated`):** Коли один користувач списує 200 г молока, всі підключені екрани миттєво отримують дельту залишку та оновлений `ETag` без необхідності ручного перезавантаження сторінки.
-2. **Живе оновлення макро-кілець (Live Daily Macro Ring Updates):** Логування перекусу членом сім'ї транслюється в режимі реального часу, автоматично оновлюючи кругову діаграму спожитих калорій та білків.
-
----
-
-### 2.4 Межі узгодженості (Consistency Boundaries Matrix)
-
-| Підсистема домену | Модель консистентності | Механізм ізоляції та контролю | Бізнес-обґрунтування поведінки |
-| :--- | :--- | :--- | :--- |
-| **Списання партій інвентарю (`inventory_batches`)** | **Строга (Strong ACID)** | PostgreSQL `READ COMMITTED` / `SERIALIZABLE`, `xmin` Optimistic Concurrency, `CHECK (quantity >= 0)`. | Неприпустимість оверселінгу; від'ємні залишки суворо заборонені на рівні рушія СУБД. |
-| **Приготування рецепта та щоденник (`meal_logs`)** | **Строга (Strong ACID)** | `SELECT ... FOR UPDATE` на партії інгредієнтів, унікальний `idempotency_key`, контроль ліміту макро-бюджету. | Точність калоражу, виключення подвійного списання інгредієнтів при натисканні «1-Click Cook». |
-| **Синхронізація списку покупок (`shopping_list_items`)** | **Змішана (Оптимістична офлайн + Строга на сервері)** | Векторні версії `version BIGINT` + детермінований LWW-мердж у транзакції. | Забезпечує плавний UX при відсутності зв'язку в магазині з подальшим детермінованим злиттям. |
-| **Рекомендації рецептів (Smart Suggestions)** | **Кінцева (Eventual Consistency)** | Асинхронний скоринг через Outbox Worker, кешування в Redis HybridCache (TTL 10 хв). | Зміна залишків не вимагає миттєвого блокуючого перерахунку матриці всіх рецептів у реальному часі. |
-| **Кеш штрих-кодів OpenFoodFacts** | **Кінцева (Eventual Consistency)** | Singleflight Lock у .NET HybridCache, L2 кеш Redis (TTL 30 днів), Negative Cache (1 год). | Метадані продуктів (назва, калорійність) є статичними та не змінюються між сесіями. |
-
----
-
-## 3. Діаграма взаємодії компонентів (Component Interaction Diagram - CID)
-
-Нижче наведено комплексну архітектурну діаграму взаємодії компонентів, що формалізує **всі 6 критичних міжсистемних взаємодій (`I-01` .. `I-06`)** платформи **ēdiens**.
+На діаграмі нижче відображено **всі 9 міжкомпонентних взаємодій (`I-01` .. `I-09`)**, які існують у реальній архітектурі платформи **ēdiens** (runtime + observability + delivery).
 
 ```mermaid
 flowchart TB
     subgraph ClientTier ["Клієнтський рівень"]
-        ReactClient["<b>React 19 SPA Client</b><br/>(Mobile PWA / Web Browser)<br/>IndexedDB Local Buffer, SSE Client"]
+        ReactPWA["<b>React 19 SPA / PWA</b><br/>Vite + Tailwind, TanStack Query,<br/>Service Worker, Offline Sync Queue"]
     end
 
-    subgraph IngressTier ["Рівень шлюзу (DMZ / Ingress)"]
-        NginxGateway["<b>Nginx Reverse Proxy / Gateway</b><br/>TLS 1.3 Termination, Security Headers,<br/>Brotli/Gzip, Buffer Limits"]
+    subgraph IngressTier ["Рівень вхідного шлюзу (DMZ)"]
+        NginxWeb["<b>ediens-web (Nginx Alpine)</b><br/>Static SPA + Reverse Proxy /api/*<br/>client_max_body_size 10m, Security Headers"]
     end
 
-    subgraph ComputeTier ["Рівень обчислень (.NET 10 Kestrel)"]
-        WebApiCore["<b>.NET 10 Web API Core</b><br/>Vertical Slices, Minimal APIs,<br/>RFC 9457 ProblemDetails, HybridCache L1"]
-        OutboxWorker["<b>.NET 10 Outbox Worker</b><br/>Background Polling Engine,<br/>FEFO Expiration Alert Daemon"]
-        BarcodeService["<b>Barcode Integration Service</b><br/>Polly Resilience Pipeline,<br/>EAN-13 Checksum Validator"]
+    subgraph ComputeTier ["Рівень обчислень (.NET 8 Kestrel)"]
+        ApiCore["<b>ediens-api (ASP.NET Core 8)</b><br/>10 Vertical Slices, JWT + Argon2id,<br/>SlidingWindowRateLimiter, IdempotencyMiddleware"]
+        OutboxProc["<b>Outbox & Background Processor [Target Worker]</b><br/>SKIP LOCKED Batch Polling (TOP 50),<br/>FEFO Expiry & Cleanup Jobs"]
+        BarcodeClient["<b>OpenFoodFacts Lookup</b><br/>EAN-8/13 Regex, 4s Timeout,<br/>Redis L2 Cache + Local Fallback"]
+        GeminiService["<b>GeminiVisionService</b><br/>Google.GenAI SDK, Structured JSON,<br/>2m Model Cooldown + FallbackModels"]
     end
 
-    subgraph DataCacheTier ["Рівень стану (State & Cache Layer)"]
-        PostgresDB[("<b>PostgreSQL 16 Primary</b><br/>TCP/5432, Npgsql Connection Pool,<br/>xmin Concurrency, ACID Transactions")]
-        RedisStore[("<b>Redis 7 Cluster / Instance</b><br/>TCP/6379, HybridCache L2 Backplane,<br/>Redlock Leases, RateLimiter Sliding Window")]
+    subgraph DataTier ["Рівень стану та кешу (ediens-network)"]
+        PostgresDB[("<b>ediens-postgres (PostgreSQL 17)</b><br/>TCP/5432, 18 Tables, Npgsql Pool,<br/>xmin OCC, CHECK Constraints, ACID")]
+        RedisStore[("<b>ediens-redis (Redis 7 Alpine)</b><br/>TCP/6379, AOF Persistence,<br/>IDistributedCache (Ediens:), Revocation & AI Cache")]
     end
 
-    subgraph ExternalTier ["Рівень зовнішніх сервісів"]
-        OpenFoodFactsAPI["<b>External Nutrition API</b><br/>(OpenFoodFacts / USDA REST API)<br/>Outbound HTTPS JSON Endpoints"]
+    subgraph ExternalTier ["Зовнішні сервіси (Public HTTPS)"]
+        OpenFoodFacts["<b>Open Food Facts API</b><br/>world.openfoodfacts.org<br/>Product Nutrition Metadata"]
+        GeminiAPI["<b>Google Gemini Vision API</b><br/>gemini-3.8-flash + Fallbacks<br/>Meal Photo & Receipt OCR"]
     end
 
-    %% Взаємодії I-01..I-06
-    ReactClient <-->|"<b>I-01</b>: HTTPS / REST / SSE Stream<br/>(ETag, Idempotency-Key, W3C TraceContext)"| NginxGateway
-    NginxGateway <-->|"<b>I-02</b>: HTTP/1.1 & WebSockets Proxy<br/>(X-Forwarded-For, CorrelationId, ETag propagation)"| WebApiCore
-    WebApiCore <-->|"<b>I-03</b>: TCP/5432 EF Core Npgsql Pool<br/>(ACID Transactions, xmin RowVersion, SELECT FOR UPDATE)"| PostgresDB
-    WebApiCore <-->|"<b>I-04</b>: TCP/6379 StackExchange.Redis<br/>(HybridCache L2, Distributed Redlock, RateLimit Counters)"| RedisStore
-    OutboxWorker <-->|"<b>I-05</b>: TCP/5432 Async Polling Engine<br/>(SELECT ... FOR UPDATE SKIP LOCKED, TOP 50 Batch)"| PostgresDB
-    OutboxWorker -.->|"I-05b: Invalidate Cache"| RedisStore
-    BarcodeService <-->|"<b>I-06</b>: Outbound HTTPS / TLS 1.3<br/>(Polly Circuit Breaker, Timeout 1500ms, Exponential Jitter)"| OpenFoodFactsAPI
-    WebApiCore --- BarcodeService
+    subgraph OpsTier ["Спостережуваність та CI/CD"]
+        Prometheus["<b>Prometheus v2.54.1</b><br/>Scrape 5s/10s, alert_rules.yml"]
+        Alertmanager["<b>Alertmanager v0.27.0</b><br/>Routing, Dedup, Inhibit Rules"]
+        Grafana["<b>Grafana 11.2.0</b><br/>Dashboards & PromQL"]
+        GitHubCI["<b>GitHub Actions + Tailscale</b><br/>Verify & SSH Deploy (tag:ci)"]
+    end
+
+    %% 9 взаємодій I-01..I-09
+    ReactPWA <-->|"<b>I-01</b>: HTTPS/TLS 1.3 (REST, Cookies,<br/>Idempotency-Key, If-Match, multipart 10MB)"| NginxWeb
+    NginxWeb <-->|"<b>I-02</b>: HTTP/1.1 Keep-Alive Proxy :8080<br/>(X-Forwarded-For, traceparent, strip X-User-Id)"| ApiCore
+    ApiCore <-->|"<b>I-03</b>: TCP/5432 EF Core 8 / Npgsql<br/>(ACID Tx, xmin OCC, RetryOnFailure x3)"| PostgresDB
+    ApiCore <-->|"<b>I-04</b>: TCP/6379 StackExchange.Redis<br/>(Revocation, Idempotency L2, Barcode & AI Cache)"| RedisStore
+    OutboxProc <-->|"<b>I-05</b>: TCP/5432 SKIP LOCKED Polling<br/>& Redis Cache Invalidation"| PostgresDB
+    OutboxProc -.->|"I-05b: Invalidate"| RedisStore
+    ApiCore --- BarcodeClient
+    BarcodeClient <-->|"<b>I-06</b>: Outbound HTTPS (Timeout 4s)<br/>EAN-13 Nutrition Lookup"| OpenFoodFacts
+    ApiCore --- GeminiService
+    GeminiService <-->|"<b>I-07</b>: Outbound HTTPS (Google.GenAI)<br/>Multimodal Vision + Model Failover"| GeminiAPI
+    Prometheus -->|"<b>I-08</b>: HTTP Scrape /metrics (5s)<br/>Alert Eval -> Alertmanager / Grafana"| ApiCore
+    Prometheus --> Alertmanager
+    Grafana --> Prometheus
+    GitHubCI -->|"<b>I-09</b>: Tailscale WireGuard SSH<br/>.env Sync + docker compose up --build"| ComputeTier
+    GitHubCI -.->|"I-09b: Rebuild SPA & Orchestrate Stack"| IngressTier
 ```
 
 ---
 
-## 4. Комплексна книга режимів відмов (RMA Failure Mode Workbook: 18 сценаріїв)
+## 3. Повний RMA Workbook (Failure Mode Analysis: 9 взаємодій × 3 відмови = 27 сценаріїв)
 
-У наведеній нижче матриці задокументовано **18 вичерпних сценаріїв відмов** (по 3 сценарії для кожної з 6 міжкомпонентних взаємодій `I-01` .. `I-06`), механізми їх детекції, автоматичні політики відновлення, цільовий час відновлення (**RTO**) та вплив на доступність (SLA).
+Для **кожної** з 9 взаємодій (`I-01` .. `I-09`) задокументовано по **3 критичних режими відмови** (загалом **27 сценаріїв**), згрупованих за 3 інфраструктурними рівнями: Edge/API (`I-01..I-02`), State/Async (`I-03..I-05`) та External/Ops (`I-06..I-09`). Алерти `AL-*` деталізовано у [12-monitoring-alerting-model.md](./12-monitoring-alerting-model.md#3-матриця-правил-алертингу-12-правил-al-01--al-12-мінмакс-межі-тип-і-критичність).
 
-| ID Збою | Взаємодія (Interaction) | Режим відмови (Failure Mode) | Першопричина (Root Cause) | Механізм детекції (Metric / Log / Exception) | Автоматичний патерн стійкості (Polly, Retry, Circuit Breaker, Fallback) | Цільовий час відновлення (RTO) | Вплив на SLA та досвід користувача |
+### 3.1 Рівень Edge та API (`I-01` .. `I-02`: 6 сценаріїв)
+
+| ID | Взаємодія | Режим відмови (Failure Mode) | Першопричина (Root Cause) | Механізм детекції (Metric / Log / Exception) | Автоматичний патерн стійкості та відновлення | RTO | Вплив на SLA / UX |
 | :--- | :--- | :--- | :--- | :--- | :--- | :---: | :--- |
-| **I-01-F1** | `I-01` (Client $\leftrightarrow$ Nginx) | Втрата пакетів / Мережевий таймаут (Network Timeout) | Нестабільне покриття мобільної мережі 4G/LTE під час відправки запиту. | Браузерний `FetchError: Failed to fetch`; на сервері `499 Client Closed Request` у логах Nginx. | Клієнтський React Query з експоненційним ретраєм + джитером (3 спроби: 1s, 2s, 4s). Мутації захищені `Idempotency-Key`. | $\le 4\text{ с}$ | **SLA: 100% збережено.** Користувач не отримує дублювань; операція завершується автоматично. |
-| **I-01-F2** | `I-01` (Client $\leftrightarrow$ Nginx) | Відхилення CORS або помилка TLS сертифіката | Неузгодженість origin заголовків, закінчення терміну Let's Encrypt сертифіката. | HTTP 403 Forbidden з логом Nginx `CORS header missing`; Blackbox alert `probe_ssl_earliest_cert_expiry < 7d`. | Автоматичне оновлення сертифікатів через `certbot / cloudflared tunnel`. Захисний Nginx fallback-конфіг із жорстким білим списком доменів. | $\le 1\text{ хв}$ | **SLA: Деградація до заміни.** Блокування нових веб-сесій; PWA використовує локальний кеш. |
-| **I-01-F3** | `I-01` (Client $\leftrightarrow$ Nginx) | Обрив стрімінгового з'єднання SSE / SignalR | Апаратне перемикання смартфона Wi-Fi $\rightarrow$ LTE, закриття сесії проміжним NAT. | Запис `IOException: Client reset stream` у Kestrel; браузерна подія `EventSource.onerror`. | Автоматичний реконнект клієнта з `Last-Event-ID`. Сервер надсилає `FULL_RESYNC_REQUIRED` при пропуску подій. | $\le 3\text{ с}$ | **SLA: Нульовий вплив на БД.** Тимчасове призупинення живої дельти, автоматичне відновлення. |
-| **I-02-F1** | `I-02` (Nginx $\leftrightarrow$ API) | Виснаження пулу потоків .NET (ThreadPool Starvation) | Сплеск важких синхронних блокуючих викликів або повільні операції без асинхронності. | Метрика `dotnet_threadpool_queue_length > 50`; затримка $p95 > 2000\text{ ms}$; HTTP 504 Gateway Timeout. | Повністю неблокуючий асинхронний код `async/await`. Nginx таймаут `proxy_read_timeout 10s`. Kestrel thread pool auto-scaling. | $\le 15\text{ с}$ | **SLA: Часткова деградація.** Nginx повертає 504 на частину запитів; авто-відновлення при спаді черги. |
-| **I-02-F2** | `I-02` (Nginx $\leftrightarrow$ API) | Сплеск відхилень Rate Limit (HTTP 429 Burst) | Спроба DoS-атаки, некоректний цикл авто-повторів у клієнтському коді. | Метрика `ediens_rate_limit_rejections_total > 50`; сплеск відповідей з кодом `429`. | .NET 10 Partitioned `SlidingWindowRateLimiter`. Відповідь містить заголовок `Retry-After: 60` та RFC 9457 JSON. | $\le 1\text{ с}$ | **SLA: Захист бекенду.** Заблоковано лише зловмисного клієнта; решта користувачів працює без лагів. |
-| **I-02-F3** | `I-02` (Nginx $\leftrightarrow$ API) | Помилка серіалізації або битий DTO (Serialization Error) | Неузгодженість версій фронтенду та бекенду при релізі, невалідні типи полів JSON. | `System.Text.Json.JsonException` перехоплено глобальним фільтром винятків; лог з рівнем `WARNING`. | RFC 9457 `BadHttpRequestException` санітизується у відповідь `400 Bad Request` з точним зазначенням некоректного поля DTO. | Миттєво ($< 10\text{ ms}$) | **SLA: Без падінь 500.** Клієнт отримує зрозумілий опис помилки валідації форми. |
-| **I-03-F1** | `I-03` (API $\leftrightarrow$ PostgreSQL) | Вичерпання пулу з'єднань (Connection Pool Exhaustion) | Завислі транзакції (`idle in transaction`), витік DbContext інстансів без диспоузу. | Виняток `NpgsqlException: The connection pool has been exhausted`; алерт `npgsql_active_connections > 90%`. | Npgsql `Connection Idle Lifetime = 15s`, `Max Pool Size = 100`. Таймаут очікування сокета `Timeout = 5s`. Circuit Breaker. | $\le 10\text{ с}$ | **SLA: Відмова нових запитів.** Спрацювання алерту AL-04; примусовий скид завислих сесій. |
-| **I-03-F2** | `I-03` (API $\leftrightarrow$ PostgreSQL) | Конфлікт серіалізації `40001` або колізія `xmin` | Одночасне списання однакової партії двома членами сім'ї; колізія паралельних транзакцій. | PostgreSQL error `40001: could not serialize access`; EF Core `DbUpdateConcurrencyException`. | Транзакція відкочується. API формує RFC 9457 `409 Conflict` з актуальним ETag та поточним залишком продукту. | Миттєво ($< 20\text{ ms}$) | **SLA: Цілісність 100%.** Користувач бачить модальне вікно вирішення конфлікту залишків. |
-| **I-03-F3** | `I-03` (API $\leftrightarrow$ PostgreSQL) | Взаємне блокування транзакцій (Deadlock) / Сплеск IOPS | Різний порядок блокування рядків у транзакціях списання кількох інгредієнтів. | PostgreSQL error `40P01: deadlock detected`; приріст лічильника `pg_stat_database_deadlocks_total`. | Всі операції списання за рецептом блокують рядки строго в однаковому порядку (`ORDER BY product_id, expires_at ASC`). | $\le 50\text{ ms}$ | **SLA: Одна транзакція відкочується.** Клієнт робить автоматичний повтор з jitter. |
-| **I-04-F1** | `I-04` (API $\leftrightarrow$ Redis) | Переповнення пам'яті Redis (Redis OOM / Eviction) | Сплеск записів кешу, перевищення ліміту 512 МБ пам'яті на контейнер. | Redis виняток `OOM command not allowed when used memory > 'maxmemory'`; алерт `redis_memory_used > 80%`. | Політика `allkeys-lru` витісняє старі кеші штрих-кодів, зберігаючи критичні ключі замків `lock:cook:*`. | $\le 1\text{ с}$ | **SLA: Тимчасовий сплеск кеш-промахів.** Автоматичне звільнення простору під нові замки. |
-| **I-04-F2** | `I-04` (API $\leftrightarrow$ Redis) | Закінчення лізингу замка під час паузи GC (Lock Expiration) | Тривала GC-пауза (.NET Full GC Stop-The-World) призвела до вичерпання TTL замка (10с). | При спробі коміту Fencing Token у PostgreSQL не співпадає з останнім активним токеном лідера. | Механізм **Martin Kleppmann Fencing Tokens**: БД відхиляє запис із застарілим токеном (`409 StaleFencingToken`). | $\le 100\text{ ms}$ | **SLA: 100% захист від Split-Brain.** Колізія подвійного виконання усунута в зародку. |
-| **I-04-F3** | `I-04` (API $\leftrightarrow$ Redis) | Розірвання сокета Redis (Socket Disconnect) | Перезапуск контейнера Redis або локальний мережевий збій Docker bridge. | `RedisConnectionException: No connection is active/available`; алерт `redis_up == 0`. | Автоматичний Fallback на локальний рівень пам'яті процесу L1 (`IMemoryCache`) та песимістичний SQL lock. | $\le 2\text{ с}$ | **SLA: Працездатність збережена.** Незначне уповільнення операцій через навантаження на СУБД. |
-| **I-05-F1** | `I-05` (Worker $\leftrightarrow$ DB) | Отруйне повідомлення в черзі (Poison Pill Message) | Невалідний JSON у корисній нагрузці `payload`, посилання на вже видалений об'єкт. | Виняток десеріалізації; лічильник `retry_count` повідомлення в `outbox_messages` досягає 5. | Автоматичний перехід повідомлення у статус `FAILED` (Dead-Letter Isolation). Генерація SRE-алерту. Воркер переходить далі. | Миттєво ($< 50\text{ ms}$) | **SLA: Черга не блокується.** Пошкоджене повідомлення ізольоване від інших домогосподарств. |
-| **I-05-F2** | `I-05` (Worker $\leftrightarrow$ DB) | Аварійне падіння воркера посеред пачки (Crash mid-batch) | Фатальний збій процесу (OOM, SIGKILL хоста) під час виконання операцій з 50 подіями. | Liveness probe `/healthz/live` падає; контейнер перезапускається Docker daemon. | Завдяки семантиці `FOR UPDATE SKIP LOCKED` незакомічена транзакція відкочується автоматично. Події залишаються `PENDING`. | $\le 15\text{ с}$ | **SLA: Втрата подій = 0 (At-Least-Once Delivery).** Інший активний воркер підхоплює пачку. |
-| **I-05-F3** | `I-05` (Worker $\leftrightarrow$ DB) | Лавинний ефект кешу рецептів (Cache Stampede) | Масове інвалідування скоринг-кешів після нічного оновлення статусів FEFO. | Сплеск викликів розрахунку рецептів; процесорні ядра контейнера API завантажені на 100%. | .NET 10 `HybridCache` з механізмом **Singleflight**: один потік розраховує скоринг, решта очікує єдиний результат. | $\le 800\text{ ms}$ | **SLA: Без перевантаження CPU.** Клієнти отримують результат без лавинної деградації. |
-| **I-06-F1** | `I-06` (Barcode $\leftrightarrow$ External) | Повна недоступність провайдера (Upstream 503 Outage) | Збій дата-центру або падіння серверів OpenFoodFacts API. | `HttpRequestException: 503 Service Unavailable`; спрацювання лічильника відмов Polly. | **Polly Circuit Breaker** розмикає коло (Open) на 30с після 50% помилок. Автоматичний Graceful Fallback на локальний каталог. | $\le 500\text{ ms}$ | **SLA: 100% працездатність.** Повернення локальних аналогів або форми ручного введення товару. |
-| **I-06-F2** | `I-06` (Barcode $\leftrightarrow$ External) | Перевищення зовнішніх квот запитів (Rate Limit 429) | Сканування великої кількості штрих-кодів перевищило безкоштовний ліміт запитів провайдера. | Відповідь сервера OpenFoodFacts з кодом `429 Too Many Requests`. | Тимчасовий перехід на локальний Negative Cache (кешування нерозпізнаних кодів на 1 год). Подовження затримок між запитами. | $\le 100\text{ ms}$ | **SLA: Локальне обслуговування.** Користувач не блокується, отримуючи підказку ручного введення. |
-| **I-06-F3** | `I-06` (Barcode $\leftrightarrow$ External) | Зміна схеми відповіді JSON (Malformed JSON Schema) | Провайдер без попередження змінив структуру полів макронутрієнтів у відповіді API. | Помилка парсингу `JsonException`; запис інженерного логу з рівнем `ERROR`. | Ізольоване перехоплення винятку. Повернення клієнту прапорця `needsManualVerification: true` без 500 помилки. | Миттєво ($< 20\text{ ms}$) | **SLA: Нуль необроблених винятків.** Користувач самостійно підтверджує білки та калорії. |
+| **I-01-F1** | `I-01` (Client $\leftrightarrow$ Nginx) | Втрата зв'язку / мережевий таймаут у супермаркеті | Слабкий сигнал 4G/LTE або підвальне приміщення під час відмітки покупок чи мутації. | Браузерний `TypeError: Failed to fetch`; у Nginx `499 Client Closed Request`. | TanStack Query retry з exponential backoff; локальна черга офлайн-синхронізації `/shopping-list/sync`; захист мутацій `Idempotency-Key`. | $\le 5\text{ с}$ | **SLA збережено.** Нуль дублювань; зміни синхронізуються при появі мережі. |
+| **I-01-F2** | `I-01` (Client $\leftrightarrow$ Nginx) | Перевищення розміру фото (`413 Payload Too Large`) | Користувач завантажує RAW/HEIC фото чека або страви розміром $> 10\text{ MB}$. | Nginx повертає `413` (`client_max_body_size 10m`) або API валідація `MaxImageBytes` повертає `400/413`. | Клієнтське стиснення зображень у Canvas/WebP перед відправкою; зрозумілий RFC 9457 error у UI. | Миттєво | **Без 500 помилок.** Захист RAM сервера від OOM. |
+| **I-01-F3** | `I-01` (Client $\leftrightarrow$ Nginx) | Прострочений Access Token (15 хв) або застарілий Service Worker | Сесія користувача неактивна $> 15$ хв або вийшов новий деплой SPA. | API повертає `401 Unauthorized` з `canRefresh: true` (`OnChallenge`); Nginx віддає `/sw.js` з `Cache-Control: no-cache`. | Прозорий клієнтський інтерцептор викликає `POST /api/v1/auth/refresh` (HttpOnly cookie) і повторює запит; SW оновлюється автоматично. | $\le 1\text{ с}$ | **Безшовний UX.** Користувач не вилітає з форми. |
+| **I-02-F1** | `I-02` (Nginx $\leftrightarrow$ API) | Перевищення таймауту проксування (`504 Gateway Timeout`) | Довгий виклик Gemini Vision API або блокування потоку Kestrel $> 60\text{ с}$. | Nginx error log `upstream timed out (110: Connection timed out)`; `http_server_requests_total{status="504"}`. | Nginx `proxy_read_timeout 60s`; `GeminiVisionService` має власний `CancellationTokenSource` (`TimeoutSeconds`, clamp 5..120s) для раннього завершення. | $\le 15\text{ с}$ | **Часткова деградація AI.** Інші CRUD-ендпоінти не блокуються (async I/O). |
+| **I-02-F2** | `I-02` (Nginx $\leftrightarrow$ API) | Сплеск відхилень Rate Limiter (`429 Too Many Requests`) | Brute-force на `/auth/login` (>5/хв), флуд `/ai/*` (>15/хв) або retry-шторм клієнта. | Заголовки `Retry-After`, `X-RateLimit-Remaining: 0`; алерт `AL-09` (`RateLimiterAbuseSpike`). | `RateLimiterExtensions` з 5 ізольованими політиками (`auth-login`, `auth-sensitive`, `ai-vision`, `barcode`, `sliding`) на базі `SlidingWindowRateLimiter`. | $\le 1\text{ с}$ | **Захист ядра.** Ізолюється лише проблемний IP/користувач. |
+| **I-02-F3** | `I-02` (Nginx $\leftrightarrow$ API) | Недоступність upstream `ediens-api` (`502 Bad Gateway`) | Рестарт контейнера `ediens-api` під час деплою або OOMKilled (ліміт 1024M). | Nginx `connect() failed (111: Connection refused)`; Docker healthcheck `/health` fail; алерт `AL-03`. | Docker `restart: unless-stopped`; `depends_on: condition: service_healthy`; Nginx `proxy_connect_timeout 15s`. | $\le 15\text{ с}$ | **Короткочасна недоступність.** Автоматичний рестарт контейнера. |
 
----
+### 3.2 Рівень стану та асинхронної обробки (`I-03` .. `I-05`: 9 сценаріїв)
 
-## 5. Детальна реалізація стійкості конвеєра Barcode Integration (.NET 10 & Polly)
+| ID | Взаємодія | Режим відмови (Failure Mode) | Першопричина (Root Cause) | Механізм детекції (Metric / Log / Exception) | Автоматичний патерн стійкості та відновлення | RTO | Вплив на SLA / UX |
+| :--- | :--- | :--- | :--- | :--- | :--- | :---: | :--- |
+| **I-03-F1** | `I-03` (API $\leftrightarrow$ PostgreSQL) | Вичерпання пулу з'єднань Npgsql | Завислі `idle in transaction` запити або пік одночасних транзакцій. | `NpgsqlException: The connection pool has been exhausted`; алерт `AL-04` (>80%). | `EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: 5s)` у `Program.cs`; таймаути транзакцій; примусове завершення завислих сесій за Runbook AL-04. | $\le 10\text{ с}$ | **Деградація запису.** Повторні спроби згладжують короткі піки. |
+| **I-03-F2** | `I-03` (API $\leftrightarrow$ PostgreSQL) | Колізія оптимістичного блокування `xmin` (`409 Conflict`) | Двоє членів сім'ї одночасно списують ту саму партію `inventory_items` або порції `prepared_dishes`. | EF Core `DbUpdateConcurrencyException`; `EdiensExceptionHandlerMiddleware` $\to$ `409 Conflict`; алерт `AL-08`. | Повернення RFC 9457 `409 Conflict` із актуальним `ETag` та станом; UI показує діалог оновлення/повтору без втрати даних. | Миттєво ($< 20\text{ ms}$) | **100% цілісність.** Жодних Lost Updates чи від'ємних залишків. |
+| **I-03-F3** | `I-03` (API $\leftrightarrow$ PostgreSQL) | Дедлок транзакцій (`40P01`) або недоступність БД на старті | Різнонаправлене блокування рядків у багатокроковому `/cook` або холодний старт PostgreSQL повільніший за API. | PostgreSQL `40P01: deadlock detected` (`AL-05`); на старті `CanConnectAsync() == false`. | Детерміноване сортування партій (`ORDER BY ExpiresAt ASC, Id ASC`); на старті `Program.cs` виконує 5 ретраїв по 2с перед `MigrateAsync()`; `/health` повертає `503`. | $\le 10\text{ с}$ | **Атомарний відкат.** Без пошкодження цілісності даних. |
+| **I-04-F1** | `I-04` (API $\leftrightarrow$ Redis) | Повна недоступність або розрив сокета Redis | Рестарт контейнера `ediens-redis` або мережевий збій `ediens-network`. | `RedisConnectionException`; `up{job="redis"} == 0`. | **Fail-Open дизайн** у `Program.cs` (`OnTokenValidated`), `IdempotencyMiddleware` (fallback на PostgreSQL `idempotency_records`) та `AiEndpoints` (ігнорування збою кешу, прямий виклик). | $\le 2\text{ с}$ | **SLA збережено.** Система продовжує роботу через PostgreSQL. |
+| **I-04-F2** | `I-04` (API $\leftrightarrow$ Redis) | Переповнення пам'яті Redis (OOM / Eviction при 512M) | Накопичення кешів штрих-кодів, AI-відповідей та ключів ідемпотентності. | Redis `OOM command not allowed`; алерт `AL-07` (>80% RAM). | Політика витіснення `allkeys-lru` + короткі TTL (`ai:*` = 10 хв, `jwt:revoked_*` = 15 хв, `idempotency` = 24 год) + персистентність AOF (`--appendonly yes`). | $\le 1\text{ с}$ | **Зростання cache miss.** Основна функціональність працює. |
+| **I-04-F3** | `I-04` (API $\leftrightarrow$ Redis) | Втрата/застарівання кешу відкликання JWT (`jwt:revoked_*`) | Очищення Redis або його тимчасова недоступність після `POST /auth/logout-all`. | Логи `catch` у `JwtBearerEvents.OnTokenValidated`; розбіжність `SecurityStamp`. | Access Token має короткий TTL (**15 хв**), що обмежує вікно ризику; `POST /auth/refresh` завжди перевіряє `refresh_tokens` та `SecurityStamp` безпосередньо в PostgreSQL. | $\le 15\text{ хв}$ (max) | **Обмежений ризик.** Refresh-потік заблокований миттєво в БД. |
+| **I-05-F1** | `I-05` (Outbox $\leftrightarrow$ DB/Redis) | «Отруйне» повідомлення в черзі (`Poison Pill`) | Невалідний JSON у `Payload` або посилання на видалену сутність. | `JsonException` при обробці; зростання `RetryCount` до ліміту (5); алерт `AL-06`. | Переведення запису в `Status = 'FAILED'` із записом `ErrorMessage` (Dead-Letter Isolation), щоб не блокувати решту пачки. | Миттєво | **Черга не стоїть.** Проблема локалізована до 1 події. |
+| **I-05-F2** | `I-05` (Outbox $\leftrightarrow$ DB/Redis) | Падіння обробника посеред пачки (Crash mid-batch) | OOM або SIGKILL контейнера під час обробки 50 записів `outbox_messages`. | Зростання `ediens_outbox_oldest_unprocessed_age_seconds > 120s` (`AL-06`). | Вибірка через `SELECT ... FOR UPDATE SKIP LOCKED` у транзакції гарантує автоматичний rollback; після рестарту події повторно обробляються (At-Least-Once). | $\le 15\text{ с}$ | **Нульова втрата подій.** Ідемпотентні консюмери ігнорують дублі. |
+| **I-05-F3** | `I-05` (Outbox $\leftrightarrow$ DB/Redis) | Відставання обробки (Backlog Spike / Cache Stampede) | Масовий імпорт чеків або синхронізація списків покупок багатьма домогосподарствами. | `ediens_outbox_pending_messages_count > 100` (`AL-06`). | Пакетна обробка по 50 записів (`ExecuteUpdateAsync`) + дедуплікація інвалідації кешу по `HouseholdId`. | $\le 60\text{ с}$ | **Тимчасова затримка** фонових агрегатів; OLTP не страждає. |
 
-```csharp
-// Program.cs — Конфігурація відмовостійкого клієнта зовнішніх штрих-кодів
-builder.Services.AddHttpClient<IBarcodeService, OpenFoodFactsBarcodeService>(client =>
-{
-    client.BaseAddress = new Uri("https://world.openfoodfacts.org/api/v2/");
-    client.Timeout = TimeSpan.FromSeconds(2);
-})
-.AddResilienceHandler("barcode-resilience-pipeline", pipelineBuilder =>
-{
-    // 1. Bulkhead: Обмеження паралельних запитів назовні
-    pipelineBuilder.AddConcurrencyLimiter(new ConcurrencyLimiterOptions
-    {
-        PermitLimit = 15,
-        QueueLimit = 5
-    });
+### 3.3 Рівень зовнішніх сервісів, моніторингу та CI/CD (`I-06` .. `I-09`: 12 сценаріїв)
 
-    // 2. Жорсткий таймаут однієї спроби
-    pipelineBuilder.AddTimeout(TimeSpan.FromMilliseconds(1500));
-
-    // 3. Retry з експоненційним бекофом та джитером (Jitter)
-    pipelineBuilder.AddRetry(new HttpRetryStrategyOptions
-    {
-        MaxRetryAttempts = 2,
-        Delay = TimeSpan.FromMilliseconds(200),
-        BackoffType = DelayBackoffType.Exponential,
-        UseJitter = true
-    });
-
-    // 4. Circuit Breaker: розмикання контуру при >= 50% помилок
-    pipelineBuilder.AddCircuitBreaker(new HttpCircuitBreakerStrategyOptions
-    {
-        FailureRatio = 0.5,
-        SamplingDuration = TimeSpan.FromSeconds(30),
-        MinimumThroughput = 8,
-        BreakDuration = TimeSpan.FromSeconds(30)
-    });
-
-    // 5. Загальний таймаут конвеєра
-    pipelineBuilder.AddTimeout(TimeSpan.FromMilliseconds(2500));
-});
-```
-
-При розімкненому контурі `Circuit Breaker` сервіс негайно повертає локальний результат із таблиці `products` або ініціює `Graceful Degradation`, гарантуючи час відповіді $p95 < 25\text{ ms}$ для кінцевого користувача.
+| ID | Взаємодія | Режим відмови (Failure Mode) | Першопричина (Root Cause) | Механізм детекції (Metric / Log / Exception) | Автоматичний патерн стійкості та відновлення | RTO | Вплив на SLA / UX |
+| :--- | :--- | :--- | :--- | :--- | :--- | :---: | :--- |
+| **I-06-F1** | `I-06` (API $\leftrightarrow$ OpenFoodFacts) | Недоступність або 5xx від Open Food Facts | Аварія зовнішнього сервісу `world.openfoodfacts.org`. | HTTP 5xx / `HttpRequestException` у `LookupOpenFoodFactsAsync`. | Перевірка локальної БД `products` та Redis `product:barcode:*` **до** зовнішнього виклику; при збої — Graceful Fallback на `482*` stub (якщо увімкнено) або ручне створення продукту (`POST /api/v1/products`). | $\le 4\text{ с}$ | **Повна працездатність** через локальний каталог та ручне введення. |
+| **I-06-F2** | `I-06` (API $\leftrightarrow$ OpenFoodFacts) | Таймаут зовнішнього запиту (> 4с) | Висока затримка відповіді стороннього сервера. | `TaskCanceledException` після `OpenFoodFacts:TimeoutSeconds` (4s, clamp 1..15s). | Жорсткий per-request таймаут + rate limiting політика `barcode` (30 req/60s) захищають пул сокетів. | $\le 4\text{ с}$ | **Захист latency.** Користувач не чекає нескінченно. |
+| **I-06-F3** | `I-06` (API $\leftrightarrow$ OpenFoodFacts) | Невалідний штрих-код або бита JSON-схема відповіді | Зміна формату відповіді OpenFoodFacts або введення сміття замість EAN-8/13. | `BarcodeRegex` (`^\d{8,13}$`) $\to$ `400`; `JsonException` при парсингу відповіді. | Regex-фільтрація до мережевого виклику; безпечний парсинг із fallback на `404 Not Found` (RFC 9457) замість `500`. | Миттєво | **Нуль 500 помилок.** Пропозиція створити товар вручну. |
+| **I-07-F1** | `I-07` (API $\leftrightarrow$ Gemini Vision) | Перевантаження моделі (`503 ServerError` / High Demand) | Пікове навантаження на основну модель `gemini-3.8-flash`. | `Google.GenAI.ServerError` у `GeminiVisionService.GenerateStructuredJsonAsync`. | **Вбудований Cooldown + Model Failover:** проблемна модель ставиться на 2-хвилинний cooldown (`_modelCooldownUntilUtc`), запит автоматично перемикається на наступну модель із `FallbackModels`. | $\le 3\text{ с}$ | **Прозорий failover** для користувача без помилки. |
+| **I-07-F2** | `I-07` (API $\leftrightarrow$ Gemini Vision) | Таймаут або відсутній/невалідний `GEMINI_API_KEY` | Велике/розмите фото чека перевищує `TimeoutSeconds`, або ключ не задано/вичерпано квоту. | `OperationCanceledException` (`GEMINI_TIMEOUT`) або `GEMINI_NOT_CONFIGURED` / `GEMINI_UPSTREAM_ERROR`. | Linked `CancellationTokenSource` (5..120s); повернення структурованого `503 Service Unavailable` (RFC 9457) з підказкою повторити або ввести дані вручну; повторні ідентичні фото обслуговуються з Redis кешу (10 хв). | $\le 1\text{ с}$ | **Локалізована деградація.** Ручне додавання їжі/інвентарю працює. |
+| **I-07-F3** | `I-07` (API $\leftrightarrow$ Gemini Vision) | Відхилення `ThinkingConfig` або невалідний JSON від LLM | Резервна модель не підтримує `ThinkingConfig` або модель повернула обрізаний/порожній JSON. | `ClientError` ("Thinking") або `JsonException` (`GEMINI_INVALID_RESPONSE` / `GEMINI_EMPTY_RESPONSE`). | Автоматичний retry без `ThinkingConfig` (рядки 427–436 `GeminiVisionService.cs`); жорсткий `ResponseJsonSchema` + `Math.Clamp` для КБЖВ (0..1000 kcal, 0..100g) + нормалізація одиниць (`g/ml/pcs`). | $\le 2\text{ с}$ | **Захист БД від галюцинацій** та некоректних чисел. |
+| **I-08-F1** | `I-08` (Monitoring Stack) | Недоступність `/metrics` або падіння Prometheus | Контейнер `ediens-prometheus` перезавантажується або `ediens-api` не відповідає протягом 5с. | `up{job="ediens-api"} == 0` (`AL-03`); Docker healthcheck `/-/healthy`. | Docker `restart: unless-stopped`; `scrape_timeout: 5s`; дані TSDB збережені в named volume `promdata`. | $\le 15\text{ с}$ | **Нульовий вплив на користувачів.** Короткий розрив графіка. |
+| **I-08-F2** | `I-08` (Monitoring Stack) | Недоступність Alertmanager або зациклення алертів (Alert Storm) | Збій `ediens-alertmanager` або каскадне спрацювання `warning` + `critical` правил. | `up{job="alertmanager"} == 0`; дублювання сповіщень. | Конфігурація `inhibit_rules` у `alertmanager.yml` (critical пригнічує warning), `group_wait: 10s`, `group_interval: 30s`, `repeat_interval: 30m/1h`. | $\le 30\text{ с}$ | **Запобігання alert fatigue** чергового інженера. |
+| **I-08-F3** | `I-08` (Monitoring Stack) | Переповнення тому `promdata` або збій Grafana | Аномальна кардинальність міток (high cardinality labels) у метриках. | Зростання диска (`AL-10`); падіння `ediens-grafana` (`/api/health`). | Заборона необмежених label values (наприклад, raw UUID у `http_route`); жорсткий TSDB retention 30d; авто-провізіонування дашбордів із `infra/monitoring/grafana/provisioning`. | $\le 30\text{ с}$ | **Без втрати конфігів** (IaC provisioning). |
+| **I-09-F1** | `I-09` (CI/CD $\leftrightarrow$ Homeserver) | Провал перевірок `scripts/verify.sh` у CI | Синтаксична помилка, провал `dotnet test`, використання забороненого `localStorage` або моків. | Job `verify` у `.github/workflows/ci-cd.yml` завершується з non-zero exit code. | Job `deploy` має жорстку залежність `needs: verify` — невалідний код **фізично блокується** від деплою в продакшн. | N/A (Prevented) | **100% захист продакшну** від зламаних релізів. |
+| **I-09-F2** | `I-09` (CI/CD $\leftrightarrow$ Homeserver) | Розрив Tailscale WireGuard VPN або SSH під час деплою | Тимчасова недоступність OAuth Tailscale або домашнього сервера. | Помилка кроку `Connect to Tailscale` або `ssh` у GitHub Actions. | `set -e` зупиняє деплой до `docker compose up`; поточні контейнери на сервері продовжують працювати без змін; підтримується ручний перезапуск `workflow_dispatch`. | $\le 2\text{ хв}$ | **Нульовий простій.** Стара версія лишається живою. |
+| **I-09-F3** | `I-09` (CI/CD $\leftrightarrow$ Homeserver) | Збій міграції EF Core після `docker compose up -d --build` | Несумісна міграція схеми або недоступність PostgreSQL при старті нового контейнера `ediens-api`. | `Program.cs` кидає `InvalidOperationException` у Production; healthcheck `/health` не проходить. | `ediens-web` чекає `condition: service_healthy`; швидкий rollback через `git checkout <prev_sha> && docker compose up -d --build` + відновлення з щоденного `pg_dump`. | $\le 5\text{ хв}$ | **Швидкий відкат** без втрати даних. |
