@@ -112,7 +112,7 @@ flowchart TB
 1. **Залежності запуску (`depends_on`):** `ediens-postgres` та `ediens-redis` проходять healthcheck першими $\to$ стартує `ediens-api` (виконує `MigrateAsync()` та `DbInitializer.SeedAsync()`) $\to$ після `/health == 200` стартує `ediens-web`.
 2. **Відомі аспекти та резервне копіювання:**
    - У `compose.yaml` та `compose.monitoring.yaml` порти `5432`, `6379`, `8089`, `9090`, `9093`, `3000` опубліковані на хості (деталі ризиків та харденінгу див. у [09-security-model.md — `T-02`](./09-security-model.md#3-план-помякшення-15-найкритичніших-загроз-mitigation-plan)), а `CorsSettings__AllowedOrigins` і TLS-термінація потребують зовнішнього TLS-проксі при виході в публічну мережу.
-   - У `.github/workflows/ci-cd.yml` (рядок 56) умова `deploy` без дужок навколо `github.ref == 'refs/heads/main'` потребує виправлення, щоб PR у `develop` не запускали деплой `main`.
+   - У `.github/workflows/ci-cd.yml` (рядок 56) умова `deploy` без дужок навколо `github.ref == 'refs/heads/main'` потребує виправлення, щоб `push`/`workflow_dispatch` у `develop` не запускали деплой `main`.
    - Загальний бюджет лімітів усіх 7 контейнерів (`compose.yaml` + `compose.monitoring.yaml`): **$5.0\text{ vCPU}$** та **$3712\text{ MB}$ (~$3.6\text{ GB}$) RAM**.
    - **Резервне копіювання та відновлення PostgreSQL (`ediens_pgdata`):**
      ```bash
